@@ -20,7 +20,7 @@
   },
   "dependencies": {
     "@reown/appkit": "^1.8.24",
-    "@reown/appkit-common": "^1.8.15",
+    "@reown/appkit-common": "^2.0.0",
     "@stacks/connect": "^8.2.7",
     "@stacks/network": "^7.7.0",
     "@stacks/transactions": "^7.7.0",
