@@ -50,7 +50,7 @@
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.3.0",
-    "@vitest/ui": "^4.1.11",
+    "@vitest/ui": "^5.1.2",
     "axe-core": "^4.13.0",
     "eslint": "^10",
     "eslint-config-next": "16.4.6",
