@@ -1743,6 +1743,8 @@ pub enum ContractError {
     /// storage repair, restore from an older snapshot); creation must refuse to
     /// overwrite an existing market instead of silently shadowing it.
     DuplicateMarketId = 104,
+    /// #1753 — Oracle price feed reported decimals that are not supported.
+    UnsupportedOracleDecimals = 105,
 }
 
 /// #176 — Settlement source tag indicating who initiated pool settlement.
