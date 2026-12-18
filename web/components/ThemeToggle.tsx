@@ -2,6 +2,7 @@
 
 import { useTheme } from '@/app/context/ThemeContext';
 import { Moon, Sun } from 'lucide-react';
+import { FOCUS_RING_CLASSES } from '@/app/lib/focus-styles';
 
 export function ThemeToggle() {
   const { theme, toggleTheme } = useTheme();
@@ -10,7 +11,7 @@ export function ThemeToggle() {
   return (
     <button
       onClick={toggleTheme}
-      className="p-2 rounded-lg bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors focus:outline-none focus:ring-2 focus:ring-primary/50"
+      className={`p-2 rounded-lg bg-gray-200 dark:bg-gray-700 hover:bg-gray-300 dark:hover:bg-gray-600 transition-colors ${FOCUS_RING_CLASSES}`}
       aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
       aria-pressed={isDark}
     >

@@ -25,6 +25,75 @@ import { getRuntimeConfig } from '@/app/lib/runtime-config';
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
+export const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+
+class PayloadTooLargeError extends Error {
+  constructor() {
+    super(`Request body exceeds ${MAX_WEBHOOK_BODY_BYTES} bytes`);
+    this.name = 'PayloadTooLargeError';
+  }
+}
+
+class InvalidJsonError extends Error {
+  constructor() {
+    super('Invalid JSON body');
+    this.name = 'InvalidJsonError';
+  }
+}
+
+async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promise<unknown> {
+  const contentLengthHeader = request.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader.trim());
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+  }
+
+  let rawText: string;
+  if (request.body) {
+    const reader = request.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || value.byteLength === 0) continue;
+
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new PayloadTooLargeError();
+        }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const combined = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      combined.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    rawText = new TextDecoder().decode(combined);
+  } else {
+    rawText = await request.text();
+    if (new TextEncoder().encode(rawText).byteLength > maxBytes) {
+      throw new PayloadTooLargeError();
+    }
+  }
+
+  try {
+    return JSON.parse(rawText);
+  } catch {
+    throw new InvalidJsonError();
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Types
 // ---------------------------------------------------------------------------
@@ -178,8 +247,14 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   let body: unknown;
   try {
-    body = await request.json();
-  } catch {
+    body = await readJsonBodyWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+  } catch (err) {
+    if (err instanceof PayloadTooLargeError) {
+      return NextResponse.json(
+        { error: 'payload_too_large', maxBytes: MAX_WEBHOOK_BODY_BYTES },
+        { status: 413 }
+      );
+    }
     return NextResponse.json({ error: 'invalid_json' }, { status: 400 });
   }
 
@@ -188,8 +263,10 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ error: 'invalid_event' }, { status: 400 });
   }
 
+  // Stable event identifiers make repeated deliveries idempotent: retries/replays
+  // return the original successful result instead of re-delivering.
   if (!claimEventId(event.eventId)) {
-    return NextResponse.json({ delivered: false, deduplicated: true }, { status: 200 });
+    return NextResponse.json({ delivered: true, deduplicated: true, idempotentReplay: true }, { status: 200 });
   }
 
   // Rebuild the payload in a fixed shape so field order is stable; the receiver
@@ -226,7 +303,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    return NextResponse.json({ delivered: true, statusCode: response.status });
+    return NextResponse.json({ delivered: true, statusCode: response.status, deduplicated: false });
   } catch (error) {
     recentlySeen.delete(event.eventId);
     console.error('[webhook] delivery failed:', error);

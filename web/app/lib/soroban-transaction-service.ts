@@ -15,11 +15,22 @@ import {
   Networks,
   rpc,
   scValToNative,
+  StrKey,
   Transaction,
   TransactionBuilder,
   xdr,
 } from "@stellar/stellar-sdk";
+import { clearPending, trackPending } from "./pending-transactions";
 import { FreighterWalletClient } from "./freighter-adapter";
+
+function assertWalletAddress(address: unknown): asserts address is string {
+  if (typeof address !== "string" || address.length === 0) {
+    throw new Error("Wallet not connected");
+  }
+  if (!StrKey.isValidEd25519PublicKey(address)) {
+    throw new Error("Invalid Stellar wallet address");
+  }
+}
 
 /**
  * Result of a Soroban transaction execution.
@@ -104,7 +115,7 @@ export class SorobanTransactionService {
    * @param rpcUrl - Soroban RPC server URL (e.g. https://soroban-testnet.stellar.org)
    * @param network - Target Stellar network
    */
-  constructor(rpcUrl: string, network: "mainnet" | "testnet") {
+  constructor(rpcUrl: string, private readonly network: "mainnet" | "testnet") {
     this.server = new rpc.Server(rpcUrl);
     this.networkPassphrase = network === "mainnet" ? Networks.PUBLIC : Networks.TESTNET;
   }
@@ -142,16 +153,24 @@ export class SorobanTransactionService {
     const signedTx = new Transaction(signedXdr, this.networkPassphrase);
 
     onStageChange?.("submitting");
+    const hash = signedTx.hash().toString("hex");
+    trackPending(this.network, hash);
     const submission = await this.server.sendTransaction(signedTx);
     if (submission.status === "ERROR") {
+      clearPending(this.network, hash);
       throw new Error(
         `Submission failed: ${JSON.stringify(submission.errorResult)}`,
       );
     }
 
+    if (submission.status === "TRY_AGAIN_LATER") {
+      clearPending(this.network, hash);
+      throw new Error("RPC is busy. Please retry submission.");
+    }
     onStageChange?.("polling");
     const result = await this.pollForSuccess(submission.hash);
-    onStageChange?.("success");
+    clearPending(this.network, hash);
+    onStageChange?.(result.status === "SUCCESS" ? "success" : "error");
     return result;
   }
 
@@ -193,7 +212,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -239,7 +258,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -313,7 +332,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -409,7 +428,10 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
+    if (params.referrer && !StrKey.isValidEd25519PublicKey(params.referrer)) {
+      throw new Error("Invalid Stellar referrer address");
+    }
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -437,6 +459,41 @@ export class SorobanTransactionService {
   }
 
   /**
+   * Cancels (refunds) `amountStroops` of the caller's stake on `outcome`
+   * while the pool is still open (#1702).
+   */
+  async cancelBet(
+    wallet: FreighterWalletClient,
+    contractId: string,
+    params: { poolId: number; outcome: number; amountStroops: number | bigint },
+    onStageChange?: (stage: TxStage) => void,
+    onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
+  ): Promise<SorobanTxResult> {
+    assertWalletAddress(wallet.address);
+
+    const contract = new Contract(contractId);
+    const sourceAccount = await this.server.getAccount(wallet.address);
+
+    const tx = new TransactionBuilder(sourceAccount, {
+      fee: "1000",
+      networkPassphrase: this.networkPassphrase,
+    })
+      .addOperation(
+        contract.call(
+          "cancel_bet",
+          new Address(wallet.address).toScVal(),
+          nativeToScVal(params.poolId, { type: "u32" }),
+          nativeToScVal(params.outcome, { type: "u32" }),
+          nativeToScVal(params.amountStroops, { type: "i128" }),
+        ),
+      )
+      .setTimeout(30)
+      .build();
+
+    return this.executeWithFeePrompt(tx, wallet, onStageChange, onFeeEstimated);
+  }
+
+  /**
    * Sets minimum and maximum bet limits for a pool (admin/creator operation).
    *
    * @param wallet - Connected Freighter wallet client
@@ -455,7 +512,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -501,7 +558,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -545,7 +602,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     // The contract caps a batch at 20 pools; never submit more than that.
     const poolIds = params.poolIds.slice(0, 20);
@@ -612,7 +669,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -652,7 +709,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -691,7 +748,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -730,7 +787,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -759,7 +816,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -789,7 +846,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -819,7 +876,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -850,7 +907,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -884,7 +941,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);
@@ -916,7 +973,7 @@ export class SorobanTransactionService {
     onStageChange?: (stage: TxStage) => void,
     onFeeEstimated?: (feeStroops: string) => Promise<boolean>,
   ): Promise<SorobanTxResult> {
-    if (!wallet.address) throw new Error("Wallet not connected");
+    assertWalletAddress(wallet.address);
 
     const contract = new Contract(contractId);
     const sourceAccount = await this.server.getAccount(wallet.address);

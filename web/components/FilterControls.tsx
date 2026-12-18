@@ -1,6 +1,6 @@
 'use client';
 
-import { CheckCircle, Clock, XCircle, Grid3X3 } from 'lucide-react';
+import { CheckCircle, Clock, XCircle, Grid3X3, Archive } from 'lucide-react';
 import { StatusFilter } from '@/app/lib/market-types';
 
 interface FilterControlsProps {
@@ -42,6 +42,12 @@ const filterOptions: FilterOption[] = [
     label: 'Disputed',
     icon: <XCircle className="w-4 h-4" />,
     description: 'Markets with an active dispute'
+  },
+  {
+    value: 'deprecated',
+    label: 'Deprecated',
+    icon: <Archive className="w-4 h-4" />,
+    description: 'Markets that were voided, cancelled or archived'
   }
 ];
 
@@ -64,6 +70,8 @@ export default function FilterControls({
         return 'text-blue-500 border-blue-500 bg-blue-500/10';
       case 'disputed':
         return 'text-red-500 border-red-500 bg-red-500/10';
+      case 'deprecated':
+        return 'text-amber-500 border-amber-500 bg-amber-500/10';
       default:
         return 'text-muted-foreground border-muted/30';
     }

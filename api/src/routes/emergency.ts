@@ -715,8 +715,9 @@ export class EmergencyWithdrawalService {
     limit: number = 50,
     offset: number = 0
   ): Promise<AuditLogEntry[]> {
-    // In production, this would read from contract storage
-    return [];
+    // In production, this would read from contract storage. Redact before return.
+    const logs: AuditLogEntry[] = [];
+    return logs.map((log) => redactSensitive(log));
   }
 
   /**
@@ -1188,12 +1189,13 @@ export async function handleGetAuditLogs(req: any, res: any) {
       success: false,
       error: 'Emergency audit log reads not yet implemented. Use contract event query directly.',
       details: 'This endpoint will read from contract storage once implemented. Hardcoded empty array removed per #1296.',
-
+      // Defensive: if/when implemented, audit log payloads must be redacted.
+      redaction: 'Sensitive fields are redacted from audit log responses.',
     });
   } catch (error: any) {
     res.status(500).json({
       success: false,
-      error: error.message,
+      error: redactSensitive(error.message),
     });
   }
 }
