@@ -36,9 +36,20 @@ const TIME_RANGE_VALUES = new Set<TimeRangeFilter>([
 
 const SECONDS_PER_DAY = 86_400;
 
+const ASSET_CODE_RE = /^[A-Z0-9]{1,12}$/;
+
+export function isValidAssetCode(asset?: string): boolean {
+  const normalized = asset?.trim().toUpperCase();
+  if (!normalized) return false;
+  if (normalized === 'NATIVE' || normalized === 'XLM') return true;
+  return ASSET_CODE_RE.test(normalized);
+}
+
 export function normalizeAssetType(asset?: string): string {
-  const normalized = asset?.trim();
-  return normalized ? normalized.toUpperCase() : TOKEN_SYMBOL.toUpperCase();
+  const normalized = asset?.trim().toUpperCase();
+  if (!normalized) return TOKEN_SYMBOL.toUpperCase();
+  // #1755 — reject malformed asset codes consistently by falling back to default.
+  return isValidAssetCode(normalized) ? normalized : TOKEN_SYMBOL.toUpperCase();
 }
 
 function normalizeNumberInput(value: string): number | null {
@@ -74,10 +85,13 @@ export function normalizeMarketFilters(filters: Partial<MarketFilters>): MarketF
 }
 
 export function parseMarketFiltersFromParams(params: URLSearchParams): MarketFilters {
+  const rawAsset = params.get('asset') ?? DEFAULT_MARKET_FILTERS.asset;
+  const normalizedAsset = normalizeAssetType(rawAsset);
   return {
     search: params.get('q') ?? '',
     status: normalizeStatus(params.get('status')),
-    asset: params.get('asset') ?? DEFAULT_MARKET_FILTERS.asset,
+    // #1755 — malformed asset codes fall back to default consistently.
+    asset: isValidAssetCode(rawAsset) ? normalizedAsset : DEFAULT_MARKET_FILTERS.asset,
     minVolume: params.get('minVolume') ?? '',
     maxVolume: params.get('maxVolume') ?? '',
     timeRange: normalizeTimeRange(params.get('timeRange')),
