@@ -1,0 +1,61 @@
+groups:
+  - name: predinex-rpc-slo
+    interval: 30s
+    rules:
+      - alert: PredinexBotMetricsMissing
+        expr: up{job="predinex-settlement-bot"} == 0
+        for: 5m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex settlement bot metrics endpoint is unavailable"
+          description: "Prometheus has not scraped the bot's /metrics endpoint successfully for 5 minutes."
+
+      - alert: PredinexRpcLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(predinex_rpc_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex Soroban RPC p95 latency is above 2 seconds"
+          description: "The 5-minute p95 latency across measured bot RPC requests has exceeded 2 seconds for 10 minutes."
+
+      # 99.5% successful RPC requests over 30 days => 0.5% error budget.
+      # A 14.4x burn spends about 2% of that budget in one hour.
+      - alert: PredinexRpcErrorBudgetBurnFast
+        expr: |
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[5m]))
+            / sum(rate(predinex_rpc_requests_total[5m])) > (14.4 * 0.005)
+          )
+          and
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[1h]))
+            / sum(rate(predinex_rpc_requests_total[1h])) > (14.4 * 0.005)
+          )
+        for: 2m
+        labels:
+          severity: sev1
+        annotations:
+          summary: "Predinex RPC SLO is burning error budget rapidly"
+          description: "RPC failure ratio exceeded the 14.4x burn threshold in both 5-minute and 1-hour windows."
+
+      # A 6x burn sustained over 30 minutes and 6 hours spends about 5% of
+      # the monthly error budget in six hours.
+      - alert: PredinexRpcErrorBudgetBurnSlow
+        expr: |
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[30m]))
+            / sum(rate(predinex_rpc_requests_total[30m])) > (6 * 0.005)
+          )
+          and
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[6h]))
+            / sum(rate(predinex_rpc_requests_total[6h])) > (6 * 0.005)
+          )
+        for: 10m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex RPC SLO is steadily burning error budget"
+          description: "RPC failure ratio exceeded the 6x burn threshold in both 30-minute and 6-hour windows."

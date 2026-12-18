@@ -28,16 +28,24 @@ The Predinex HTTP API (`api/`) enforces an explicit versioning contract:
 ## Fee Model
 
 ```
-fee       = floor(total_pool_balance × fee_bps / 10_000)
-net_pool  = total_pool_balance − fee
-winnings  = floor(user_winning_bet × net_pool / winning_side_total)
+bet_fee       = floor(gross_bet × bet_fee_bps / 10_000)
+net_stake     = gross_bet − bet_fee
+
+payout_fee    = floor(total_pool_balance × settlement_fee_bps / 10_000)
+net_pool      = total_pool_balance − payout_fee
+user_payout   = floor(user_winning_stake × net_pool / winning_side_total)
 ```
 
-- Default fee: **200 bps (2%)** — configurable via `set_protocol_fee`, bounded by
-  the on-chain cap (defaults to 1,000 bps and cannot exceed that hard ceiling).
-- Fee is credited to the treasury once, on the **first** winner claim.  
-- Rounding dust is swept to treasury on the **final** claim.  
-- Conservation: `treasury_credit + Σ(payouts) == total_pool_balance`.
+There are two distinct fees:
+
+1. **Bet fee:** `set_fee_config` sets a contract-wide fee (0–1,000 bps) and recipient. It is deducted from each gross bet before the net stake is added to pool totals. The default is **0 bps**.
+2. **Settlement / payout fee:** `set_protocol_fee` sets the protocol fee (0–1,000 bps; default **200 bps / 2%**). The effective rate, including any applicable volume tier, is fixed for a pool at settlement. It is charged against the pool balance when winners claim, not against each bet.
+
+**Bet example (200 bps):** A gross bet of 5,000,000 token units has a fee of `floor(5,000,000 × 200 / 10,000) = 100,000`. The fee goes to the configured bet-fee recipient and **4,900,000** is recorded as the user's stake.
+
+**Settlement example (200 bps):** If the pool contains 10,000,000 token units at settlement, the protocol fee is `floor(10,000,000 × 200 / 10,000) = 200,000`, leaving 9,800,000 for winning claims. A winner with 25% of the winning-side stake receives `floor(9,800,000 × 25%) = 2,450,000` token units.
+
+All fee and payout calculations use integer division and round down. Winning claims are pro-rata to each user's winning stake. The settlement fee is credited on the first winning claim; any residual payout dust is swept to the treasury on the final winning claim. When LP fee allocation is configured and LP shares exist, the configured share of the settlement fee is assigned to LP rewards; payout dust still goes to the treasury. With no LP shares, the fee falls back to the treasury. For a pool with no LP allocation, reconciliation after all winners claim is `treasury_credit + Σ(payouts) == total_pool_balance`.
 
 ---
 
@@ -742,6 +750,21 @@ pub fn set_pool_bet_limits(
 
 ---
 
+### `set_pool_position_cap`
+
+```rust
+pub fn set_pool_position_cap(
+    env: Env,
+    caller: Address,
+    pool_id: u32,
+    max_position: i128,
+) -> Result<(), ContractError>
+```
+
+**Auth:** treasury recipient. Sets the maximum outstanding exposure one account may hold in a pool, in raw base-token units. `0` disables the cap; negative values are rejected with `InvalidBetAmount`.
+
+---
+
 ### `set_volume_fee_tiers`
 
 ```rust
@@ -1399,6 +1422,17 @@ pub fn get_pool_bet_limits(env: Env, pool_id: u32) -> Option<PoolBetLimits>
 
 **Auth:** TBD  
 **Description:** TBD
+
+---
+
+### `get_pool_position_cap`
+
+```rust
+pub fn get_pool_position_cap(env: Env, pool_id: u32) -> i128
+```
+
+**Auth:** none
+**Description:** Returns the per-market position cap in raw base-token units, or `0` when no cap is configured.
 
 ---
 

@@ -48,8 +48,12 @@ export function useUserActivity(
         requestIdRef.current = requestId;
 
         if (!address) {
+            // Wallet disconnected: drop the previous account's data and any
+            // in-flight loading/error state so the UI never shows it stuck.
             if (mountedRef.current) {
                 setActivities([]);
+                setIsLoading(false);
+                setError(null);
             }
             return;
         }

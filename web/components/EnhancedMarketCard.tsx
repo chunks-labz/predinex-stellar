@@ -5,6 +5,7 @@
 
 import React from 'react';
 import { ProgressBar } from './ui/ProgressBar';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 
 export const EnhancedMarketCard: React.FC<any> = ({ pool }) => {
   const totalVolume = pool.total_a + pool.total_b;
@@ -13,7 +14,7 @@ export const EnhancedMarketCard: React.FC<any> = ({ pool }) => {
   return (
     <div className="bg-white dark:bg-gray-800 rounded-lg shadow-md hover:shadow-xl transition-all p-6 border border-gray-200 dark:border-gray-700">
       <h3 className="text-lg font-bold mb-3 text-gray-900 dark:text-white">{pool.title}</h3>
-      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">{pool.description}</p>
+      <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">{sanitizeDisplayText(pool.description)}</p>
       
       <div className="space-y-3">
         <ProgressBar

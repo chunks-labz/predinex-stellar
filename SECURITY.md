@@ -150,6 +150,13 @@ No third-party audit report has been published for this repository yet. Treat
 the code as unaudited and report anything that looks wrong through the channel
 above.
 
+## Key Custody
+
+Operators and maintainers handling keys that can move funds, settle markets,
+pause the contract, or deploy code must follow the
+[Key Custody Requirements](./docs/KEY_CUSTODY_REQUIREMENTS.md) (storage,
+separation of duties, rotation, and incident response).
+
 ## Security Best Practices for Users
 
 While we work hard to secure the protocol, users should also follow best

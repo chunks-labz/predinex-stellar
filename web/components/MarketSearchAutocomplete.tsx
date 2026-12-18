@@ -62,7 +62,9 @@ export function MarketSearchAutocomplete({
     ].filter((r) => r.title.toLowerCase().includes(query.toLowerCase()));
 
     setResults(mockResults);
-    setIsOpen(mockResults.length > 0);
+    // Open the dropdown whether or not there are results so the empty state
+    // is shown when a query of two or more characters yields nothing.
+    setIsOpen(true);
     setSelectedIndex(-1);
   }, [query]);
 
@@ -203,11 +205,17 @@ export function MarketSearchAutocomplete({
         </div>
       )}
 
-      {isOpen && results.length === 0 && query.length >= 2 && (
-        <div className="absolute top-full mt-2 w-full">
+      {/* #1783 — Empty state: shown in-dropdown when a search query returns no results */}
+      {isOpen && results.length === 0 && (
+        <div
+          ref={dropdownRef}
+          className="absolute top-full mt-2 w-full z-50 animate-in fade-in slide-in-from-top-2 duration-200"
+        >
           <EmptyState
-            title={`No markets match "${query}"`}
-            description="Try different keywords or clear filters, or browse all markets."
+            title={`No markets found for "${query}"`}
+            description="Try different keywords, or clear the search to browse all markets."
+            secondaryActionLabel="Clear search"
+            onSecondaryAction={handleClear}
             actionLabel="Browse all markets"
             actionHref="/markets"
             className="p-6"

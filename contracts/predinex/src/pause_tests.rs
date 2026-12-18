@@ -375,6 +375,41 @@ fn test_treasury_can_replace_freeze_admin() {
 // ── #456 pause_contract / unpause_contract ────────────────────────────────────
 
 #[test]
+fn test_read_helpers_accessible_while_contract_paused() {
+    let ctx = TestCtx::new();
+    let pool_id = ctx.open_pool();
+    ctx.client.pause_contract(&ctx.token_admin);
+
+    // Read helpers should remain accessible during pause.
+    let _ = ctx.client.get_pool(&pool_id);
+    let _ = ctx.client.get_pool_count();
+    let _ = ctx.client.get_config();
+    let _ = ctx.client.is_paused();
+    let _ = ctx.client.get_treasury_balance();
+    let _ = ctx.client.get_fee_config();
+    let _ = ctx.client.get_protocol_fee();
+    let _ = ctx.client.get_stale_oracle_threshold();
+    let _ = ctx.client.is_oracle_fresh(&pool_id);
+
+    // budget_plan / lender_portfolio_metrics are read-only planners; they
+    // must not be blocked by pause (they may return domain errors, but not ContractPaused).
+    let plan = ctx.client.try_budget_plan(
+        &ctx.pool_creator,
+        &0,
+        &AllocationStrategy::EqualWeight,
+        &RiskTolerance::Moderate,
+        &10,
+    );
+    if let Err(Ok(e)) = plan {
+        assert_ne!(e, ContractError::ContractPaused);
+    }
+    let metrics = ctx.client.try_lender_portfolio_metrics(&ctx.pool_creator);
+    if let Err(Ok(e)) = metrics {
+        assert_ne!(e, ContractError::ContractPaused);
+    }
+}
+
+#[test]
 fn test_pause_contract_blocks_place_bet() {
     let ctx = TestCtx::new();
     let pool_id = ctx.open_pool();

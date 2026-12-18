@@ -39,6 +39,8 @@ export interface BotConfig {
   upstreamTimeoutMs?: number;
   /** Optional RPC-specific override. */
   rpcTimeoutMs?: number;
+  /** Maximum concurrent in-flight RPC requests/subscriptions made by the bot. */
+  rpcMaxConcurrentRequests: number;
 
   /** Max pools per settle_pools transaction (1-â€“50). */
   settleBatchSize: number;
@@ -88,8 +90,16 @@ export interface BotConfig {
   // Notifications
   webhookUrl: string | null;
   webhookSecret: string | null;
+  /** Optional friendly label for webhook delivery alerts. */
+  webhookConsumerName?: string;
+  webhookFailureThreshold?: number;
+  webhookFailureWindowMs?: number;
   /** Timeout in milliseconds for a single webhook delivery attempt. */
   webhookTimeoutMs: number;
+  /** Total webhook delivery attempts, including the first. */
+  webhookMaxRetries: number;
+  /** Base delay (ms) for webhook retry exponential backoff. */
+  webhookRetryBaseDelayMs: number;
 
   // Logging
   logLevel: LogLevel;
@@ -97,6 +107,16 @@ export interface BotConfig {
   // Health check
   healthCheckEnabled: boolean;
   healthCheckPort: number;
+
+  /**
+   * Optional HMAC-SHA256 secret used to verify signed admin commands.
+   * When set, any privileged command the bot receives must carry a valid
+   * X-Predinex-Signature header; commands without a valid signature are
+   * rejected before any action is taken.
+   * Leave null to disable signed-command verification (not recommended
+   * for production deployments that expose a control endpoint).
+   */
+  botCommandSecret: string | null;
 }
 
 function requireEnv(name: string, errors: string[]): string {
@@ -192,6 +212,11 @@ export function loadConfig(): BotConfig {
   const batchSize = parsePositiveInt(optionalEnv("BATCH_SIZE", "100"), "BATCH_SIZE", errors);
   const upstreamTimeoutMs = parsePositiveInt(optionalEnv("UPSTREAM_TIMEOUT_MS", "15000"), "UPSTREAM_TIMEOUT_MS", errors);
   const rpcTimeoutMs = parsePositiveInt(optionalEnv("RPC_TIMEOUT_MS", String(upstreamTimeoutMs)), "RPC_TIMEOUT_MS", errors);
+  const rpcMaxConcurrentRequests = parsePositiveInt(
+    optionalEnv("RPC_MAX_CONCURRENT_REQUESTS", "4"),
+    "RPC_MAX_CONCURRENT_REQUESTS",
+    errors,
+  );
   if (batchSize > 100) {
     logger.warn("config_batch_size_clamped", {
       batchSize,
@@ -289,8 +314,36 @@ export function loadConfig(): BotConfig {
   if (webhookSecret !== null && webhookSecret.length < 16) {
     errors.push(`WEBHOOK_SECRET must be at least 16 characters long`);
   }
+  const webhookConsumerName = optionalEnv("WEBHOOK_CONSUMER_NAME", "");
+  const webhookFailureThreshold = parsePositiveInt(
+    optionalEnv("WEBHOOK_FAILURE_ALERT_THRESHOLD", "5"),
+    "WEBHOOK_FAILURE_ALERT_THRESHOLD",
+    errors,
+  );
+  const webhookFailureWindowSeconds = parsePositiveInt(
+    optionalEnv("WEBHOOK_FAILURE_WINDOW_SECONDS", "900"),
+    "WEBHOOK_FAILURE_WINDOW_SECONDS",
+    errors,
+  );
+  const webhookFailureWindowMs = webhookFailureWindowSeconds * 1000;
   const webhookTimeoutMs = parsePositiveInt(optionalEnv("WEBHOOK_TIMEOUT_MS", "10000"), "WEBHOOK_TIMEOUT_MS", errors);
+  const webhookMaxRetries = parsePositiveInt(
+    optionalEnv("WEBHOOK_MAX_RETRIES", "3"),
+    "WEBHOOK_MAX_RETRIES",
+    errors,
+  );
+  const webhookRetryBaseDelayMs = parsePositiveInt(
+    optionalEnv("WEBHOOK_RETRY_BASE_DELAY_MS", "1000"),
+    "WEBHOOK_RETRY_BASE_DELAY_MS",
+    errors,
+  );
   const logLevel = parseLogLevel(optionalEnv("LOG_LEVEL", "info"));
+
+  // Signed-command secret: optional, but strongly recommended in production.
+  const botCommandSecret = process.env["BOT_COMMAND_SECRET"]?.trim() || null;
+  if (botCommandSecret !== null && botCommandSecret.length < 16) {
+    errors.push(`BOT_COMMAND_SECRET must be at least 16 characters long`);
+  }
 
   const healthCheckEnabled =
     optionalEnv("HEALTH_CHECK_ENABLED", "true").toLowerCase() === "true";
@@ -326,6 +379,7 @@ export function loadConfig(): BotConfig {
     batchSize: Math.min(batchSize, 100),
     upstreamTimeoutMs,
     rpcTimeoutMs,
+    rpcMaxConcurrentRequests,
     settleBatchSize,
     dryRun,
     autoSettleEnabled,
@@ -348,10 +402,15 @@ export function loadConfig(): BotConfig {
     retryBaseDelayMs,
     webhookUrl,
     webhookSecret,
+    ...(webhookConsumerName ? { webhookConsumerName } : {}),
+    webhookFailureThreshold,
+    webhookFailureWindowMs,
     webhookTimeoutMs,
+    webhookMaxRetries,
+    webhookRetryBaseDelayMs,
     logLevel,
     healthCheckEnabled,
     healthCheckPort,
+    botCommandSecret,
   };
 }
-

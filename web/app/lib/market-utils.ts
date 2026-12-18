@@ -20,9 +20,11 @@ export function currentTimestampSeconds(): number {
  *
  * @param pool - The raw pool data from the smart contract
  * @param nowSeconds - Current Unix time in seconds; defaults to `Date.now()`
- * @returns 'settled' if resolved, 'expired' if deadline passed, otherwise 'active'
+ * @returns 'deprecated' for retired markets, 'settled' if resolved, 'expired' if
+ * deadline passed, otherwise 'active'
  */
 export function calculateMarketStatus(pool: PoolData, nowSeconds: number = currentTimestampSeconds()): MarketStatus {
+  if (pool.deprecated) return 'deprecated';
   if (pool.settled) return 'settled';
   if (pool.disputed) return 'disputed';
   if (pool.frozen) return 'frozen';
@@ -89,6 +91,8 @@ export function processMarketData(pool: PoolData, nowSeconds?: number): Processe
     oddsA: odds.oddsA,
     oddsB: odds.oddsB,
     status,
+    deprecated: status === 'deprecated',
+    winningOutcome: pool.winningOutcome ?? null,
     timeRemaining,
     expiry: pool.expiry,
     createdAt: pool.createdAt,

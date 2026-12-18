@@ -18,18 +18,19 @@ import CountdownTimer from '@/components/CountdownTimer';
 import DisputeHistoryTimeline from "../../components/DisputeHistoryTimeline";
 import { useDisputeHistory } from "../../lib/hooks/useDisputeHistory";
 import PoolActivityTimeline from "../../components/PoolActivityTimeline";
-import { TrendingUp, Users, Clock, RefreshCw, AlertCircle, Star, StarOff, Info, ArrowLeft } from "lucide-react";
+import { TrendingUp, Users, Clock, RefreshCw, AlertCircle, Star, StarOff, Info, ArrowLeft, Trophy } from "lucide-react";
 import { use } from "react";
 import ShareButton from "../../../components/ShareButton";
 import { TruncatedAddress } from "../../../components/TruncatedAddress";
 import { usePoolFavorites } from "../../lib/hooks/usePoolFavorites";
+import { sanitizeDisplayText } from '@/lib/sanitize';
 import { useTransactionToast } from '@/lib/hooks/useTransactionToast';
 import { parsePoolId } from '@/app/lib/market-types';
 import DepthChart from '@/components/DepthChart';
+import OddsChart from '@/components/OddsChart';
 import SettlementStatusBadge from '@/components/SettlementStatusBadge';
 import { formatMarketDeadline } from '@/app/lib/formatting';
 import {
-  formatOdds,
   formatPayout,
   formatTokenUnits,
   stroopsToUnits,
@@ -109,6 +110,18 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
         }
 
         const loadPool = async () => {
+            // Check the client-side pool cache before hitting the RPC.
+            // On repeat visits or back-navigations the cache is typically fresh,
+            // so we can skip the network round-trip entirely (fixes #1633).
+            const { pool: cachedPool, isFresh } = readPoolCache(poolId);
+            if (isFresh && cachedPool) {
+                // PoolData (cache) and Pool (adapter) share the same contract fields;
+                // the only shape difference is poolId vs id.
+                setPool({ ...cachedPool, id: cachedPool.poolId } as unknown as Pool);
+                setIsLoading(false);
+                return;
+            }
+
             setIsLoading(true);
             setError(null);
             try {
@@ -342,8 +355,6 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
     const totalVolume = pool.totalA + pool.totalB;
     const oddsAValue = totalVolume > 0 ? (pool.totalA / totalVolume) * 100 : 50;
     const oddsBValue = totalVolume > 0 ? (pool.totalB / totalVolume) * 100 : 50;
-    const oddsA = formatOdds(oddsAValue);
-    const oddsB = formatOdds(oddsBValue);
 
     return (
         <main className="min-h-screen bg-background text-foreground">
@@ -404,19 +415,21 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                                 text={`Check out this prediction market: ${pool.title}`}
                             />
                             <span className={`px-3 py-1 rounded-full text-xs font-medium ${
-                                pool.settled ? 'bg-zinc-800 text-zinc-400'
+                                pool.status === 'deprecated' ? 'bg-amber-500/10 text-amber-500'
+                                    : pool.settled ? 'bg-zinc-800 text-zinc-400'
                                     : pool.status === 'expired' ? 'bg-yellow-500/10 text-yellow-500'
                                     : pool.status === 'frozen' ? 'bg-blue-500/10 text-blue-500'
                                     : pool.status === 'disputed' ? 'bg-orange-500/10 text-orange-500'
                                     : 'bg-green-500/10 text-green-500'
                             }`}>
-                                {pool.settled ? 'Settled'
+                                {pool.status === 'deprecated' ? 'Deprecated'
+                                    : pool.settled ? 'Settled'
                                     : pool.status === 'expired' ? 'Expired'
                                     : pool.status === 'frozen' ? 'Frozen'
                                     : pool.status === 'disputed' ? 'Disputed'
                                     : 'Active'}
                             </span>
-                            {(pool.settled || pool.status === 'disputed') && (
+                            {(pool.settled || pool.status === 'disputed') && pool.status !== 'deprecated' && (
                                 <SettlementStatusBadge
                                     status={pool.status === 'disputed' ? 'disputed' : 'settled'}
                                     payoutStatus={pool.settlementStatus}
@@ -426,14 +439,33 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                     </div>
 
                     <h1 className="text-2xl sm:text-3xl font-bold mb-3 break-words">{pool.title}</h1>
-                    <p className="text-muted-foreground mb-2">{pool.description}</p>
+                    <p className="text-muted-foreground mb-2">{sanitizeDisplayText(pool.description)}</p>
                     <p className="text-sm text-muted-foreground mb-8" data-testid="resolution-info">
-                        {pool.settled
+                        {pool.status === 'deprecated'
+                            ? 'This market has been deprecated. No outcome was decided and betting is closed.'
+                            : pool.settled
                             ? `Resolved: ${pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB} won.`
                             : pool.status === 'disputed'
                                 ? 'Resolution is under dispute and not final yet.'
                                 : `Resolves to ${pool.outcomeA} or ${pool.outcomeB} after the market closes (${formatMarketDeadline(pool.expiry)}).`}
                     </p>
+
+                    {/* Resolution outcome banner — issue 1629 */}
+                    {pool.status !== 'deprecated' && pool.settled && pool.winningOutcome !== undefined && pool.winningOutcome !== null && (
+                        <div
+                            className="flex items-center gap-3 px-4 py-3 mb-6 bg-green-500/10 border border-green-500/20 rounded-xl"
+                            role="status"
+                            aria-label="Market resolution result"
+                        >
+                            <Trophy className="w-5 h-5 text-green-400 shrink-0" aria-hidden="true" />
+                            <div>
+                                <p className="text-xs uppercase tracking-wider text-green-400 font-medium">Resolved</p>
+                                <p className="text-lg font-bold text-green-300">
+                                    {pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB}
+                                </p>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Stats */}
                     <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4 mb-8">
@@ -472,42 +504,26 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
 
                     {/* Odds Display */}
                     <div className="mb-8">
-                        <div className="flex items-center justify-between gap-2 mb-2">
-                            <p className="text-sm text-muted-foreground" id="odds-bar-label">{t('betting.currentOdds')}</p>
-                            <Tooltip content={t('betting.sharesPayoutInfo')}>
-                                <button
-                                    type="button"
-                                    aria-label={t('betting.sharesPayoutInfoLabel')}
-                                    className="inline-flex items-center justify-center h-6 w-6 rounded-full text-muted-foreground hover:text-primary hover:bg-primary/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
-                                >
-                                    <Info className="w-4 h-4" aria-hidden="true" />
-                                </button>
-                            </Tooltip>
-                        </div>
-                        <div
-                            className="flex h-4 rounded-full overflow-hidden"
-                            role="progressbar"
-                            aria-labelledby="odds-bar-label"
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={oddsAValue}
-                            aria-valuetext={`${pool.outcomeA}: ${oddsA}, ${pool.outcomeB}: ${oddsB}`}
-                        >
-                            <div
-                                className="bg-green-500 transition-all"
-                                style={{ width: `${oddsAValue}%` }}
-                                aria-hidden="true"
-                            />
-                            <div
-                                className="bg-red-500 transition-all"
-                                style={{ width: `${oddsBValue}%` }}
-                                aria-hidden="true"
-                            />
-                        </div>
-                        <div className="flex justify-between gap-3 mt-2 text-sm">
-                            <span className="text-green-400 min-w-0 break-words">{pool.outcomeA}: {oddsA}</span>
-                            <span className="text-red-400 min-w-0 break-words text-right">{pool.outcomeB}: {oddsB}</span>
-                        </div>
+                        <OddsChart
+                            className=""
+                            title={t('betting.currentOdds')}
+                            titleId="odds-bar-label"
+                            outcomeA={pool.outcomeA}
+                            outcomeB={pool.outcomeB}
+                            oddsA={oddsAValue}
+                            oddsB={oddsBValue}
+                            headingAccessory={
+                                <Tooltip content={t('betting.sharesPayoutInfo')}>
+                                    <button
+                                        type="button"
+                                        aria-label={t('betting.sharesPayoutInfoLabel')}
+                                        className="inline-flex items-center justify-center h-6 w-6 rounded-full text-muted-foreground hover:text-primary hover:bg-primary/10 focus:outline-none focus-visible:ring-2 focus-visible:ring-primary transition-colors"
+                                    >
+                                        <Info className="w-4 h-4" aria-hidden="true" />
+                                    </button>
+                                </Tooltip>
+                            }
+                        />
                         <p className="text-xs text-muted-foreground mt-2">{t('betting.sharesPayoutHint')}</p>
                     </div>
 
@@ -537,12 +553,12 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                                 <span className="text-sm text-muted-foreground">Total Staked</span>
                                 <span className="font-bold">{formatPayout(stroopsToUnits(userBet.amountA + userBet.amountB))}</span>
                             </div>
-                            {pool.settled && userHasWinnings && (
+                            {pool.status !== 'deprecated' && pool.settled && userHasWinnings && (
                                 <div className="mt-2 text-sm text-green-400">
                                     Winner: {pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB}
                                 </div>
                             )}
-                            {pool.settled && hasClaimedWinnings && (
+                            {pool.status !== 'deprecated' && pool.settled && hasClaimedWinnings && (
                                 <div className="mt-2 text-sm text-primary" role="status">
                                     Winnings already claimed for this market.
                                 </div>
@@ -551,7 +567,13 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                     )}
 
                     {/* Betting UI / Settled Summary */}
-                    {pool.settled ? (
+                    {pool.status === 'deprecated' ? (
+                        <div role="status" className="mt-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+                            <p className="text-sm text-amber-400">
+                                This market is deprecated. Betting is closed and no outcome will be decided.
+                            </p>
+                        </div>
+                    ) : pool.settled ? (
                         <div className="mt-6">
                             <SettledPoolSummary pool={pool} />
                             {/* Issue #1601: Show settlement status and claimable amount */}

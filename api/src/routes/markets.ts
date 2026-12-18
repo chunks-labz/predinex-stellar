@@ -55,6 +55,11 @@ import { rateLimitMiddleware, strictRateLimitMiddleware } from '../middleware/ra
 import { buildPageMeta, parsePagination } from '../services/pagination.js';
 import { logger } from '../lib/logger.js';
 import {
+  defaultMarketCreationMonitor,
+  MarketCreationMonitor,
+} from '../services/market-creation-monitor.js';
+import {
+  MARKET_STATUSES,
   MarketListQuery,
   MarketStatus,
   parseMarketListQuery,
@@ -80,6 +85,10 @@ import {
 } from '../middleware/idempotency.js';
 import {
   CreateMarketRequest,
+  MAX_OUTCOME_COUNT,
+  MAX_OUTCOME_LENGTH,
+  MAX_TITLE_LENGTH,
+  MIN_OUTCOME_COUNT,
   validateCreateMarket,
 } from '../services/market-validation.js';
 
@@ -97,6 +106,8 @@ export interface MarketSummary {
   status: MarketStatus;
   expiry: number;
   totalVolume: string;
+  /** Optimistic concurrency version incremented on each mutation. */
+  version?: number;
   /** ISO timestamp of the settlement or resolution. */
   settledAt?: string;
   /** ISO timestamp of the cancellation; only present on cancelled markets. */
@@ -215,6 +226,28 @@ export interface MarketAuditEntry {
   timestamp: string;
 }
 
+export interface MarketUpdateInput {
+  title?: string;
+  outcomes?: string[];
+  expiry?: number;
+  status?: MarketStatus;
+  totalVolume?: string;
+  settledAt?: string;
+}
+
+export class OptimisticLockError extends Error {
+  constructor(
+    public readonly marketId: number,
+    public readonly expectedVersion: number,
+    public readonly actualVersion: number
+  ) {
+    super(
+      `Market ${marketId} version conflict: expected ${expectedVersion}, actual ${actualVersion}`
+    );
+    this.name = 'OptimisticLockError';
+  }
+}
+
 /**
  * Backing store for the market list. Implementations must return markets in
  * a stable order (ascending `id` by default) so offsets map to the same items
@@ -230,10 +263,21 @@ export interface MarketSource {
   get?(id: number): Promise<MarketSummary | null>;
   getMetrics?(): Promise<MarketMetrics>;
   invalidateCache?(): void;
+  /** Update market fields only when the stored version matches `expectedVersion`. */
+  update?(
+    id: number,
+    patch: MarketUpdateInput,
+    expectedVersion: number
+  ): Promise<MarketSummary | null>;
   /** Soft-delete: mark `cancelled`, keep the record, append an audit entry. */
-  cancel?(id: number, actor: string, reason?: string): Promise<MarketSummary | null>;
+  cancel?(
+    id: number,
+    actor: string,
+    reason?: string,
+    expectedVersion?: number
+  ): Promise<MarketSummary | null>;
   /** Restore a cancelled market to the status it had before cancellation. */
-  restore?(id: number, actor: string): Promise<MarketSummary | null>;
+  restore?(id: number, actor: string, expectedVersion?: number): Promise<MarketSummary | null>;
   /** Archive resolved markets older than the configured retention window. */
   archiveResolvedOlderThan?(windowMs: number): Promise<number>;
   /** Cancellation/restoration history, newest first, optionally for one market. */
@@ -378,10 +422,54 @@ export class InMemoryMarketSource implements MarketSource {
     });
   }
 
-  public async cancel(id: number, actor: string, reason?: string): Promise<MarketSummary | null> {
+  private currentVersion(market: MarketSummary): number {
+    return market.version ?? 1;
+  }
+
+  private assertExpectedVersion(market: MarketSummary, expectedVersion: number): number {
+    const actualVersion = this.currentVersion(market);
+    if (actualVersion !== expectedVersion) {
+      throw new OptimisticLockError(market.id, expectedVersion, actualVersion);
+    }
+    return actualVersion;
+  }
+
+  public async update(
+    id: number,
+    patch: MarketUpdateInput,
+    expectedVersion: number
+  ): Promise<MarketSummary | null> {
+    return withSpan('db.markets.update', async () => {
+      const market = this.markets.find((candidate) => candidate.id === id);
+      if (!market) return null;
+
+      const actualVersion = this.assertExpectedVersion(market, expectedVersion);
+      if (patch.title !== undefined) market.title = patch.title;
+      if (patch.outcomes !== undefined) market.outcomes = [...patch.outcomes];
+      if (patch.expiry !== undefined) market.expiry = patch.expiry;
+      if (patch.status !== undefined) market.status = patch.status;
+      if (patch.totalVolume !== undefined) market.totalVolume = patch.totalVolume;
+      if (patch.settledAt !== undefined) market.settledAt = patch.settledAt;
+      market.version = actualVersion + 1;
+
+      this.invalidateCache();
+      return this.clone(market);
+    });
+  }
+
+  public async cancel(
+    id: number,
+    actor: string,
+    reason?: string,
+    expectedVersion?: number
+  ): Promise<MarketSummary | null> {
     return withSpan('db.markets.cancel', async () => {
       const market = this.markets.find((candidate) => candidate.id === id);
       if (!market) return null;
+
+      if (expectedVersion !== undefined) {
+        this.assertExpectedVersion(market, expectedVersion);
+      }
 
       // Idempotent: cancelling an already-cancelled market neither rewrites the
       // record nor appends a duplicate audit entry.
@@ -392,6 +480,7 @@ export class InMemoryMarketSource implements MarketSource {
       market.cancelledAt = new Date().toISOString();
       market.cancelledBy = actor;
       if (reason !== undefined) market.cancelReason = reason;
+      market.version = this.currentVersion(market) + 1;
 
       this.audit.push({
         id: this.nextAuditId++,
@@ -417,10 +506,19 @@ export class InMemoryMarketSource implements MarketSource {
     return 'open';
   }
 
-  public async restore(id: number, actor: string): Promise<MarketSummary | null> {
+  public async restore(
+    id: number,
+    actor: string,
+    expectedVersion?: number
+  ): Promise<MarketSummary | null> {
     return withSpan('db.markets.restore', async () => {
       const market = this.markets.find((candidate) => candidate.id === id);
       if (!market) return null;
+
+      if (expectedVersion !== undefined) {
+        this.assertExpectedVersion(market, expectedVersion);
+      }
+
       if (market.status !== 'cancelled') return this.clone(market);
 
       const restoredStatus = this.statusBeforeCancel(id);
@@ -428,6 +526,7 @@ export class InMemoryMarketSource implements MarketSource {
       delete market.cancelledAt;
       delete market.cancelledBy;
       delete market.cancelReason;
+      market.version = this.currentVersion(market) + 1;
 
       this.audit.push({
         id: this.nextAuditId++,
@@ -464,6 +563,7 @@ export class InMemoryMarketSource implements MarketSource {
         market.status = 'archived';
         market.archivedAt = new Date().toISOString();
         market.archivedBy = 'system';
+        market.version = this.currentVersion(market) + 1;
         archivedCount += 1;
       }
 
@@ -521,6 +621,8 @@ export const defaultTradeHistorySource = new UnconfiguredTradeHistorySource();
 export interface MarketsRouterOptions {
   /** Store backing the optional `Idempotency-Key` header on POST /. */
   idempotencyStore?: IdempotencyStore;
+  /** Records failed on-chain creation attempts (#1664). */
+  creationMonitor?: MarketCreationMonitor;
 }
 
 function isTradeHistorySource(value: unknown): value is TradeHistorySource {
@@ -548,6 +650,7 @@ export function createMarketsRouter(
   const idempotency = createIdempotencyMiddleware({
     store: routerOptions.idempotencyStore,
   });
+  const creationMonitor = routerOptions.creationMonitor ?? defaultMarketCreationMonitor;
   router.use(rateLimitMiddleware);
 
   router.get('/:id/trades/export', async (req: Request, res: Response, next: NextFunction) => {
@@ -685,6 +788,21 @@ export function createMarketsRouter(
     } catch (err) {
       next(err);
     }
+  });
+
+  // Admin-only: failed on-chain market creation attempts and alert state
+  // (#1664). Records hold non-sensitive metadata only.
+  router.get('/admin/creation-failures', (req: Request, res: Response) => {
+    const auth = authenticate(req);
+    if (auth.role !== 'Admin') {
+      sendError(res, 403, 'FORBIDDEN', 'Admin access required');
+      return;
+    }
+    res.json({
+      success: true,
+      data: creationMonitor.stats(),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   // Admin-only metrics endpoint (#1432)
@@ -902,6 +1020,72 @@ export function createMarketsRouter(
     }
   });
 
+  // Update a market with optimistic locking via version / If-Match.
+  router.patch('/:id', strictRateLimitMiddleware, async (req: Request, res: Response, next: NextFunction) => {
+    const auth = authenticate(req);
+    if (auth.role !== 'Admin') {
+      sendError(res, 403, 'FORBIDDEN', 'Admin access required');
+      return;
+    }
+
+    const parsedId = parseMarketId(req.params.id);
+    if (!parsedId.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'id must be a positive integer');
+      return;
+    }
+
+    const expectedVersion = parseExpectedVersion(req);
+    if (!expectedVersion.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', expectedVersion.message);
+      return;
+    }
+    if (expectedVersion.version === undefined) {
+      sendError(
+        res,
+        400,
+        'VALIDATION_ERROR',
+        'version or If-Match header is required for optimistic locking'
+      );
+      return;
+    }
+
+    const validation = validateMarketUpdate(req.body);
+    if (!validation.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid market update request', validation.errors);
+      return;
+    }
+
+    if (!source.update) {
+      sendError(res, 501, 'NOT_IMPLEMENTED', 'This market source does not support updates');
+      return;
+    }
+
+    try {
+      const updated = await source.update(
+        parsedId.id,
+        validation.value,
+        expectedVersion.version
+      );
+      if (!updated) {
+        sendError(res, 404, 'NOT_FOUND', `Market ${parsedId.id} not found`);
+        return;
+      }
+      if (updated.version !== undefined) {
+        res.setHeader('ETag', `"${updated.version}"`);
+      }
+      res.json({ success: true, data: updated, timestamp: new Date().toISOString() });
+    } catch (err) {
+      if (err instanceof OptimisticLockError) {
+        sendError(res, 409, 'VERSION_CONFLICT', err.message, {
+          expectedVersion: err.expectedVersion,
+          actualVersion: err.actualVersion,
+        });
+        return;
+      }
+      next(err);
+    }
+  });
+
   // Soft-delete (cancel) a market without removing the record (#1436).
   router.post('/:id/cancel', strictRateLimitMiddleware, async (req: Request, res: Response, next: NextFunction) => {
     const auth = authenticate(req);
@@ -913,6 +1097,12 @@ export function createMarketsRouter(
     const parsedId = parseMarketId(req.params.id);
     if (!parsedId.ok) {
       sendError(res, 400, 'VALIDATION_ERROR', 'id must be a positive integer');
+      return;
+    }
+
+    const expectedVersion = parseExpectedVersion(req);
+    if (!expectedVersion.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', expectedVersion.message);
       return;
     }
 
@@ -938,13 +1128,25 @@ export function createMarketsRouter(
     }
 
     try {
-      const market = await source.cancel(parsedId.id, auditActor(auth), reason);
+      const market = await source.cancel(
+        parsedId.id,
+        auditActor(auth),
+        reason,
+        expectedVersion.version
+      );
       if (!market) {
         sendError(res, 404, 'NOT_FOUND', `Market ${parsedId.id} not found`);
         return;
       }
       res.json({ success: true, data: market, timestamp: new Date().toISOString() });
     } catch (err) {
+      if (err instanceof OptimisticLockError) {
+        sendError(res, 409, 'VERSION_CONFLICT', err.message, {
+          expectedVersion: err.expectedVersion,
+          actualVersion: err.actualVersion,
+        });
+        return;
+      }
       next(err);
     }
   });
@@ -960,6 +1162,12 @@ export function createMarketsRouter(
     const parsedId = parseMarketId(req.params.id);
     if (!parsedId.ok) {
       sendError(res, 400, 'VALIDATION_ERROR', 'id must be a positive integer');
+      return;
+    }
+
+    const expectedVersion = parseExpectedVersion(req);
+    if (!expectedVersion.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', expectedVersion.message);
       return;
     }
 
@@ -979,9 +1187,20 @@ export function createMarketsRouter(
         return;
       }
 
-      const market = await source.restore(parsedId.id, auditActor(auth));
+      const market = await source.restore(
+        parsedId.id,
+        auditActor(auth),
+        expectedVersion.version
+      );
       res.json({ success: true, data: market, timestamp: new Date().toISOString() });
     } catch (err) {
+      if (err instanceof OptimisticLockError) {
+        sendError(res, 409, 'VERSION_CONFLICT', err.message, {
+          expectedVersion: err.expectedVersion,
+          actualVersion: err.actualVersion,
+        });
+        return;
+      }
       next(err);
     }
   });
@@ -1006,6 +1225,7 @@ export function createMarketsRouter(
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
+      creationMonitor.recordFailure(validation.value, err);
       next(err);
     }
   });
@@ -1119,6 +1339,143 @@ function loadArchiveWindowDays(env: NodeJS.ProcessEnv = process.env): number {
 
 function archiveWindowMs(days: number): number {
   return days * 24 * 60 * 60 * 1000;
+}
+
+function parseIfMatchHeader(raw: string | undefined): number | null {
+  if (raw === undefined) return null;
+  const trimmed = raw.trim();
+  const match = /^(?:W\/)?"?([1-9]\d*)"?$/.exec(trimmed);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null;
+}
+
+function parseExpectedVersion(
+  req: Request
+): { ok: true; version?: number } | { ok: false; message: string } {
+  const ifMatchRaw = req.header('if-match');
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<
+    string,
+    unknown
+  >;
+  const hasHeader = ifMatchRaw !== undefined;
+  const hasBody = body.version !== undefined;
+
+  let headerVersion: number | undefined;
+  if (hasHeader) {
+    const parsed = parseIfMatchHeader(ifMatchRaw);
+    if (parsed === null) {
+      return { ok: false, message: 'If-Match header must be a positive integer version' };
+    }
+    headerVersion = parsed;
+  }
+
+  let bodyVersion: number | undefined;
+  if (hasBody) {
+    const parsed =
+      typeof body.version === 'number' && Number.isSafeInteger(body.version) && body.version > 0
+        ? body.version
+        : null;
+    if (parsed === null) {
+      return { ok: false, message: 'version must be a positive integer' };
+    }
+    bodyVersion = parsed;
+  }
+
+  if (headerVersion !== undefined && bodyVersion !== undefined && headerVersion !== bodyVersion) {
+    return { ok: false, message: 'If-Match header and version body field do not match' };
+  }
+
+  return { ok: true, version: bodyVersion ?? headerVersion };
+}
+
+function validateMarketUpdate(
+  rawBody: unknown
+): { ok: true; value: MarketUpdateInput } | { ok: false; errors: Array<{ field: string; message: string }> } {
+  if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    return { ok: false, errors: [{ field: 'body', message: 'Request body must be a JSON object' }] };
+  }
+
+  const input = rawBody as Record<string, unknown>;
+  const errors: Array<{ field: string; message: string }> = [];
+  const patch: MarketUpdateInput = {};
+
+  if (input.title !== undefined) {
+    if (typeof input.title !== 'string' || input.title.trim().length === 0) {
+      errors.push({ field: 'title', message: 'title must be a non-empty string' });
+    } else if (Buffer.byteLength(input.title, 'utf8') > MAX_TITLE_LENGTH) {
+      errors.push({ field: 'title', message: `title must be at most ${MAX_TITLE_LENGTH} bytes` });
+    } else {
+      patch.title = input.title;
+    }
+  }
+
+  if (input.outcomes !== undefined) {
+    if (!Array.isArray(input.outcomes)) {
+      errors.push({ field: 'outcomes', message: 'outcomes must be an array of strings' });
+    } else {
+      if (input.outcomes.length < MIN_OUTCOME_COUNT || input.outcomes.length > MAX_OUTCOME_COUNT) {
+        errors.push({
+          field: 'outcomes',
+          message: `outcomes must contain between ${MIN_OUTCOME_COUNT} and ${MAX_OUTCOME_COUNT} entries`,
+        });
+      }
+      const seen = new Set<string>();
+      input.outcomes.forEach((outcome, index) => {
+        const field = `outcomes[${index}]`;
+        if (typeof outcome !== 'string' || outcome.trim().length === 0) {
+          errors.push({ field, message: 'outcome must be a non-empty string' });
+        } else if (Buffer.byteLength(outcome, 'utf8') > MAX_OUTCOME_LENGTH) {
+          errors.push({ field, message: `outcome must be at most ${MAX_OUTCOME_LENGTH} bytes` });
+        } else if (seen.has(outcome)) {
+          errors.push({ field, message: 'outcome must be unique' });
+        } else {
+          seen.add(outcome);
+        }
+      });
+      if (errors.every((e) => !e.field.startsWith('outcomes'))) {
+        patch.outcomes = [...(input.outcomes as string[])];
+      }
+    }
+  }
+
+  if (input.expiry !== undefined) {
+    if (typeof input.expiry !== 'number' || !Number.isSafeInteger(input.expiry) || input.expiry <= 0) {
+      errors.push({ field: 'expiry', message: 'expiry must be a positive integer unix timestamp' });
+    } else {
+      patch.expiry = input.expiry;
+    }
+  }
+
+  if (input.status !== undefined) {
+    if (typeof input.status !== 'string' || !MARKET_STATUSES.includes(input.status as MarketStatus)) {
+      errors.push({ field: 'status', message: `status must be one of: ${MARKET_STATUSES.join(', ')}` });
+    } else {
+      patch.status = input.status as MarketStatus;
+    }
+  }
+
+  if (input.totalVolume !== undefined) {
+    if (typeof input.totalVolume !== 'string' || !/^\d+$/.test(input.totalVolume)) {
+      errors.push({ field: 'totalVolume', message: 'totalVolume must be a non-negative integer string' });
+    } else {
+      patch.totalVolume = input.totalVolume;
+    }
+  }
+
+  if (input.settledAt !== undefined) {
+    if (typeof input.settledAt !== 'string' || !Number.isFinite(Date.parse(input.settledAt))) {
+      errors.push({ field: 'settledAt', message: 'settledAt must be a valid ISO timestamp string' });
+    } else {
+      patch.settledAt = input.settledAt;
+    }
+  }
+
+  if (errors.length === 0 && Object.keys(patch).length === 0) {
+    errors.push({ field: 'body', message: 'At least one updatable market field must be provided' });
+  }
+
+  return errors.length > 0 ? { ok: false, errors } : { ok: true, value: patch };
 }
 
 export const marketsRouter = createMarketsRouter();

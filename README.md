@@ -72,6 +72,16 @@ stateDiagram-v2
 - **Robust Security**: Built with Rust and Soroban's secure-by-design architecture.
 - **Transparency**: Fully verifiable on-chain data and transaction history.
 
+## 📖 Prediction Market Glossary
+
+- **Market / pool**: A question and its available outcomes, represented on-chain by a pool.
+- **Outcome**: One possible answer to the market question, such as “Yes” or “No.”
+- **Stake**: The net amount recorded for a user's selected outcome after any bet fee is deducted.
+- **Bet fee**: An optional fee charged on the gross amount of each bet before the net stake is added to the pool.
+- **Settlement**: The act of recording the winning outcome after the betting period; it does not itself send winnings to users.
+- **Claim**: A winner's separate transaction to withdraw their pro-rata payout after settlement.
+- **Basis point (bp)**: One hundredth of a percent; 100 bps is 1% and 200 bps is 2%.
+
 ## 🗂 Repository Layout
 
 - `contracts/predinex` — the core Soroban prediction-market contract (pool lifecycle, betting, settlement, LP incentives).
@@ -80,7 +90,10 @@ stateDiagram-v2
 - `packages/widget` — the embeddable pool widget for third-party sites.
 - `bot` — automated off-chain workflows (oracle reporting, market upkeep).
 - `docs` — protocol, contract API, deployment, and development documentation (including the [Market Lifecycle State Machine](docs/MARKET_LIFECYCLE.md)).
-- [Operations and documentation index](docs/README.md) — incident response, deployment, and local runbooks.
+- [HTTP API Error Code Reference](docs/API_ERROR_CODES.md) — API error identifiers and client handling guidance.
+- [Maintenance Window Communication](docs/MAINTENANCE_COMMUNICATION.md) — planned maintenance announcement checklist and templates.
+- [Local development troubleshooting](docs/LOCAL_DEV_TROUBLESHOOTING.md) — symptoms, causes, and fixes for common environment, database, wallet, and RPC issues.
+- [Operations and documentation index](docs/README.md) — incident response, deployment, and local runbooks, including the [environment variable reference](docs/ENVIRONMENT_VARIABLES.md).
 - `scripts` — bootstrap and CI/verification helpers.
 
 ## 🚀 Getting Started
@@ -90,7 +103,9 @@ stateDiagram-v2
 - [Rust](https://www.rust-lang.org/)
 - [Stellar CLI](https://developers.stellar.org/docs/build/smart-contracts/getting-started/setup#install-the-stellar-cli)
 - [Node.js](https://nodejs.org/) (v18+)
-- A Stellar wallet (e.g. [Freighter](https://www.freighter.app/))
+- A Stellar-compatible wallet that supports the app's active WalletConnect flow (see [wallet and network support](./web/docs/WALLET_NETWORK_SUPPORT.md))
+
+For the web app, connect through WalletConnect, select a supported Stellar network, and use an account funded with the pool's accepted asset and enough native asset for network fees. Your wallet must be able to sign and approve transactions. Freighter is supported through WalletConnect, not as a separate direct connection option in the current UI.
 
 ### Installation
 
@@ -153,7 +168,7 @@ Predinex Stellar ships in phases, growing from core on-chain mechanics to a full
 
 ## 🤝 Contributing & Releases
 
-We welcome contributions! Please read the [Contributing Guide](./CONTRIBUTING.md) first — it covers local setup, running checks, documentation standards, and the issue/PR workflow.
+We welcome contributions! Start with the [Contributor Setup Guide](./CONTRIBUTING.md) — it covers local setup, running checks, documentation standards, and the issue/PR workflow.
 
 Additional development guides:
 - [Local End-to-End Runbook](./docs/local-runbook.md) — build the contract, deploy to testnet, and wire the web app from a clean checkout
