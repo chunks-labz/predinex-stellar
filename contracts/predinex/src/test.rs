@@ -3598,6 +3598,30 @@ fn k4_get_user_bet_extends_ttl_on_read() {
     assert_eq!(bet.unwrap().amount_a, 100i128);
 }
 
+/// K5: list_pools bumps TTL for hot market entries it returns (#1754).
+#[test]
+fn k5_list_pools_bumps_ttl_for_hot_market_entries() {
+    let t = setup();
+    let pool_id = make_pool(&t);
+
+    // Advance ledgers so the entry ages, then confirm list_pools (which bumps TTL)
+    // still returns the pool and it remains readable afterwards.
+    t.env.ledger().with_mut(|li| {
+        li.sequence_number = li.sequence_number.saturating_add(200_000);
+        li.timestamp = li.timestamp.saturating_add(200_000 * 5);
+    });
+
+    let listed = t.client.list_pools(&1u32, &10u32);
+    assert_eq!(listed.len(), 1, "hot market entry must be returned by list_pools");
+
+    // A subsequent read confirms the entry is still live after the bump.
+    let pool = t.client.get_pool(&pool_id);
+    assert!(
+        pool.is_some(),
+        "pool must remain readable after list_pools TTL bump for hot entry"
+    );
+}
+
 // ============================================================================
 // Issue #200: Token transfers and treasury accounting stay in sync
 //
