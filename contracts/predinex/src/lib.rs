@@ -8443,8 +8443,12 @@ impl PredinexContract {
                                 .get(&DataKey::TokenExchangeRate(tok))
                         })
                         .unwrap_or(10_000);
-                    let normalized_fee = fee_t * exchange_rate / 10_000;
-                    pending_normalized += normalized_fee;
+                    // #1751 — guard arithmetic overflow in payout/fee normalization.
+                    let normalized_fee = fee_t
+                        .checked_mul(exchange_rate)
+                        .and_then(|v| v.checked_div(10_000))
+                        .unwrap_or(0);
+                    pending_normalized = pending_normalized.saturating_add(normalized_fee);
                 }
             }
             treasury_credited += pending_normalized;
