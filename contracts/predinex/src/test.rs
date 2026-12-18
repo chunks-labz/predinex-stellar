@@ -4834,6 +4834,54 @@ fn test_list_pools_second_page() {
     assert_eq!(page3.len(), 1);
 }
 
+#[test]
+fn test_list_pools_order_is_deterministic_across_calls() {
+    // #1750 — repeated reads must return pools in the same ascending ID order.
+    let t = setup();
+    let id1 = make_pool(&t);
+    let id2 = make_pool(&t);
+    let id3 = make_pool(&t);
+
+    let first = t.client.list_pools(&1, &20);
+    let second = t.client.list_pools(&1, &20);
+
+    assert_eq!(first.len(), 3);
+    assert_eq!(second.len(), 3);
+    for (a, b) in [ (0u32, id1), (1, id2), (2, id3) ] {
+        let pa = first.get(a).unwrap();
+        let pb = second.get(a).unwrap();
+        assert_eq!(pa.creator, pb.creator);
+        assert_eq!(pa.title, pb.title);
+        // Confirm ascending insertion order by matching known pool IDs.
+        let expected = t.client.get_pool(&b).unwrap();
+        assert_eq!(pa.title, expected.title);
+    }
+}
+
+#[test]
+fn test_get_pools_batch_order_is_deterministic() {
+    // #1750 — batch reads must preserve deterministic ascending pool-ID order.
+    let t = setup();
+    let id1 = make_pool(&t);
+    let id2 = make_pool(&t);
+    let id3 = make_pool(&t);
+
+    let batch_a = t.client.get_pools_batch(&1, &3);
+    let batch_b = t.client.get_pools_batch(&1, &3);
+
+    assert_eq!(batch_a.len(), 3);
+    assert_eq!(batch_b.len(), 3);
+    let ids = [id1, id2, id3];
+    for i in 0..3u32 {
+        let pa = batch_a.get(i).unwrap().unwrap();
+        let pb = batch_b.get(i).unwrap().unwrap();
+        let expected = t.client.get_pool(&ids[i as usize]).unwrap();
+        assert_eq!(pa.title, pb.title);
+        assert_eq!(pa.title, expected.title);
+    }
+}
+
+
 // ============================================================================
 // Issue #412: claim_expired — refund from expired unsettled pools
 // ============================================================================

@@ -9110,7 +9110,8 @@ impl PredinexContract {
     }
 
     /// Get a batch of pools for pagination-friendly listing.
-    /// Returns pools from start_id up to count pools (or fewer if some don't exist).
+    /// Returns pools in deterministic ascending pool-ID order from `start_id`
+    /// up to `count` pools (or fewer if some don't exist).
     pub fn get_pools_batch(env: Env, start_id: u32, count: u32) -> Vec<Option<Pool>> {
         let mut pools = Vec::new(&env);
         let pool_count = Self::get_pool_count(env.clone());
@@ -9136,8 +9137,8 @@ impl PredinexContract {
 
     /// #411 — Return a paginated slice of pools in insertion order.
     ///
-    /// Callable by anyone (no auth required). Pools are returned in ascending
-    /// pool-ID order (which matches insertion order since IDs are sequential).
+    /// Callable by anyone (no auth required). Pools are returned in deterministic
+    /// ascending pool-ID order (which matches insertion order since IDs are sequential).
     /// `start` is the 1-based pool ID to begin from; `limit` is capped at 20
     /// to bound ledger reads. Returns an empty vec when `start > pool_count`.
     pub fn list_pools(env: Env, start: u32, limit: u32) -> Vec<Pool> {
