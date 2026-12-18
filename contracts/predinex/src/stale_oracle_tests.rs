@@ -95,6 +95,12 @@ fn test_default_threshold_is_zero() {
     assert_eq!(t.client.get_stale_oracle_threshold(), 0);
 }
 
+/// #1753 — Explicit error exists for unsupported oracle decimals.
+#[test]
+fn test_unsupported_oracle_decimals_error_code() {
+    assert_eq!(crate::ContractError::UnsupportedOracleDecimals as u32, 96);
+}
+
 // ─── Fresh oracle: wagers and settlement succeed ──────────────────────────
 
 /// When threshold is 0 (disabled), bets succeed even without any oracle

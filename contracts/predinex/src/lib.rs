@@ -1616,6 +1616,8 @@ pub enum ContractError {
     /// #1416 — `finalize_resolution` was called on a pool that is not in the
     /// `ResolutionPending` status (already settled, disputed, or still open).
     ResolutionNotPending = 95,
+    /// #1753 — Oracle price feed reported decimals that are not supported.
+    UnsupportedOracleDecimals = 96,
 }
 
 /// #176 — Settlement source tag indicating who initiated pool settlement.
