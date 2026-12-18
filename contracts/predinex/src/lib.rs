@@ -7937,8 +7937,12 @@ impl PredinexContract {
                                 .get(&DataKey::TokenExchangeRate(tok))
                         })
                         .unwrap_or(10_000);
-                    let normalized_fee = fee_t * exchange_rate / 10_000;
-                    pending_normalized += normalized_fee;
+                    // #1751 — guard arithmetic overflow in payout/fee normalization.
+                    let normalized_fee = fee_t
+                        .checked_mul(exchange_rate)
+                        .and_then(|v| v.checked_div(10_000))
+                        .unwrap_or(0);
+                    pending_normalized = pending_normalized.saturating_add(normalized_fee);
                 }
             }
             treasury_credited += pending_normalized;
@@ -11402,8 +11406,10 @@ impl PredinexContract {
             if net_t <= 0 {
                 continue;
             }
+            // #1751 — guard arithmetic overflow in payout calculation.
             let payout_t =
-                Self::calc_payout_share(user_norm_winning, net_t, total_norm_winning).unwrap_or(0);
+                Self::calc_payout_share(user_norm_winning, net_t, total_norm_winning)
+                    .ok_or(ContractError::PoolTotalOverflow)?;
             if payout_t > 0 {
                 let actual_balance =
                     token::Client::new(&env, &tok).balance(&env.current_contract_address());
