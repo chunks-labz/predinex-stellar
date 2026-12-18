@@ -9414,7 +9414,8 @@ impl PredinexContract {
         if !Self::is_initialized(&env) {
             panic_with_error!(&env, ContractError::NotInitialized);
         }
-        Self::require_not_paused(&env)?;
+        // Read-only helper: no pause gate so read access remains consistent
+        // across query endpoints during an incident pause.
         BudgetPlanner::create_plan(
             &env,
             &lender,
@@ -9436,7 +9437,8 @@ impl PredinexContract {
         if !Self::is_initialized(&env) {
             panic_with_error!(&env, ContractError::NotInitialized);
         }
-        Self::require_not_paused(&env)?;
+        // Read-only helper: no pause gate so read access remains consistent
+        // across query endpoints during an incident pause.
         BudgetPlanner::get_portfolio_metrics(&env, &lender)
     }
 
