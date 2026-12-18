@@ -6169,8 +6169,6 @@ impl PredinexContract {
         pool_id: u32,
         additional_seconds: u64,
     ) -> Result<u64, ContractError> {
-        Self::require_not_paused(&env)?;
-
         let mut pool = env
             .storage()
             .persistent()
@@ -6179,10 +6177,13 @@ impl PredinexContract {
 
         // Authorize the on-chain pool admin (creator) with an explicit
         // signature rather than trusting a caller-supplied invoker address.
+        // This must happen before pause/state gating for admin paths.
         pool.creator.require_auth();
         if creator != pool.creator {
             return Err(ContractError::Unauthorized);
         }
+
+        Self::require_not_paused(&env)?;
 
         // Only open pools can be extended — frozen/disputed/settled/voided/
         // cancelled all reject here.
