@@ -6,6 +6,7 @@
 - [Production Incident Runbook](./INCIDENT_RUNBOOK.md) — severity, escalation, and copyable playbooks for common production incidents.
 - [Stuck Settlement Queue Runbook](./STUCK_SETTLEMENT_QUEUE_RUNBOOK.md) — detect, quarantine, and safely drain a backlog of expired pools waiting on settlement.
 - [Paused-Contract Runbook](./PAUSED_CONTRACT_RUNBOOK.md) — detection, caller impact, unpause authorization, and post-incident checks for a globally paused contract.
+- [Event Schema Versioning](./EVENT_SCHEMA_VERSIONING.md) — `v1` event topic marker, compatibility/upgrade rules, and consumer guidance.
 - [Oracle Key Rotation](./ORACLE_ROTATION.md) — rotating the settlement signer and resolution-oracle credential, with rollback and verification.
 - [Key Custody Requirements](./KEY_CUSTODY_REQUIREMENTS.md) — custody, storage, separation-of-duties, and rotation requirements for every fund- or deploy-capable key.
 - [Oracle Message Format](./ORACLE_MESSAGE_FORMAT.md) — canonical signed payload, verification, expiry, and replay rules.
