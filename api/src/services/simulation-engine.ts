@@ -13,6 +13,7 @@ import {
   StressScenarioSummary,
 } from '../types/index.js';
 import { SecuritySanitizer } from '../middleware/security.js';
+import { normalizeAssetIdentifier } from '../lib/asset.js';
 
 export const BPS_SCALING = 10_000n;
 export const SECONDS_PER_YEAR = 31_536_000n;
@@ -32,14 +33,14 @@ export class SimulationEngine {
     const simulatedBorrows: BorrowInput[] = request.borrows.map(b => ({ ...b }));
     const collateralIndexes = new Map<string, number[]>();
     simulatedCollaterals.forEach((col, index) => {
-      const key = col.asset.toLowerCase();
+      const key = normalizeAssetIdentifier(col.asset);
       const indexes = collateralIndexes.get(key) ?? [];
       indexes.push(index);
       collateralIndexes.set(key, indexes);
     });
     const borrowIndexes = new Map<string, number[]>();
     simulatedBorrows.forEach((borrow, index) => {
-      const key = borrow.asset.toLowerCase();
+      const key = normalizeAssetIdentifier(borrow.asset);
       const indexes = borrowIndexes.get(key) ?? [];
       indexes.push(index);
       borrowIndexes.set(key, indexes);
@@ -51,12 +52,13 @@ export class SimulationEngine {
         // Clamp shock between -99.99% and +1000%
         const clampedShockBps = Math.max(-9999, Math.min(100_000, shock.shockBps));
         const multiplier = (10_000 + clampedShockBps) / 10_000;
+        const assetKey = normalizeAssetIdentifier(shock.asset);
 
-        for (const index of collateralIndexes.get(shock.asset.toLowerCase()) ?? []) {
+        for (const index of collateralIndexes.get(assetKey) ?? []) {
           const col = simulatedCollaterals[index];
           col.priceUsd = Math.max(0.0000001, col.priceUsd * multiplier);
         }
-        for (const index of borrowIndexes.get(shock.asset.toLowerCase()) ?? []) {
+        for (const index of borrowIndexes.get(assetKey) ?? []) {
           const b = simulatedBorrows[index];
           b.priceUsd = Math.max(0.0000001, b.priceUsd * multiplier);
         }
@@ -67,7 +69,7 @@ export class SimulationEngine {
     if (request.collateralDeltas && Array.isArray(request.collateralDeltas)) {
       for (const delta of request.collateralDeltas) {
         const cleanDelta = BigInt(delta.deltaAmount || '0');
-        for (const index of collateralIndexes.get(delta.asset.toLowerCase()) ?? []) {
+        for (const index of collateralIndexes.get(normalizeAssetIdentifier(delta.asset)) ?? []) {
           const col = simulatedCollaterals[index];
           const current = BigInt(col.amount);
           const updated = current + cleanDelta;
@@ -80,7 +82,7 @@ export class SimulationEngine {
     if (request.debtDeltas && Array.isArray(request.debtDeltas)) {
       for (const delta of request.debtDeltas) {
         const cleanDelta = BigInt(delta.deltaAmount || '0');
-        for (const index of borrowIndexes.get(delta.asset.toLowerCase()) ?? []) {
+        for (const index of borrowIndexes.get(normalizeAssetIdentifier(delta.asset)) ?? []) {
           const b = simulatedBorrows[index];
           const current = BigInt(b.borrowedAmount);
           const updated = current + cleanDelta;

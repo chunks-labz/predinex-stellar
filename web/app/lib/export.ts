@@ -1,13 +1,16 @@
 'use client';
 
+import { neutralizeCsvFormula } from '@/lib/sanitize';
+
 export type ExportFormat = 'csv' | 'json';
 export type ExportRecord = Record<string, string | number | boolean | null | undefined>;
 
 function escapeCsvCell(value: string): string {
-  if (/[",\n]/.test(value)) {
-    return `"${value.replace(/"/g, '""')}"`;
+  const safe = neutralizeCsvFormula(value);
+  if (/[",\n\r]/.test(safe)) {
+    return `"${safe.replace(/"/g, '""')}"`;
   }
-  return value;
+  return safe;
 }
 
 export function serializeToCsv(records: ExportRecord[]): string {

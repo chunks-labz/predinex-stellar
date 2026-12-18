@@ -6,6 +6,7 @@
 import { Router, Request, Response } from 'express';
 import { PositionSimulationRequest, ApiResponse, PositionSimulationResponse, SimulationWarning } from '../types/index.js';
 import { SimulationEngine } from '../services/simulation-engine.js';
+import { normalizeAssetIdentifier } from '../lib/asset.js';
 import { SecuritySanitizer } from '../middleware/security.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { rateLimitMiddleware } from '../middleware/rate-limit.js';
@@ -79,7 +80,7 @@ export class SimulationRouteHandler {
     const warnings: SimulationWarning[] = [];
 
     const collaterals = body.collaterals.map((c: any) => {
-      const asset = String(c.asset || 'XLM');
+      const asset = normalizeAssetIdentifier(c.asset, 'XLM');
       const liq = SecuritySanitizer.sanitizeBps(c.liquidationThresholdBps, DEFAULT_LIQUIDATION_THRESHOLD_BPS);
       const factor = SecuritySanitizer.sanitizeBps(c.collateralFactorBps, DEFAULT_COLLATERAL_FACTOR_BPS);
 
@@ -126,7 +127,7 @@ export class SimulationRouteHandler {
     });
 
     const borrows = body.borrows.map((b: any) => {
-      const asset = String(b.asset || 'USDC');
+      const asset = normalizeAssetIdentifier(b.asset, 'USDC');
       const rate = SecuritySanitizer.sanitizeBps(b.borrowRateBps, DEFAULT_BORROW_RATE_BPS);
       if (rate.defaulted) {
         warnings.push({
@@ -149,7 +150,7 @@ export class SimulationRouteHandler {
 
     const priceShocks = Array.isArray(body.priceShocks)
       ? body.priceShocks.map((s: any) => ({
-          asset: String(s.asset || ''),
+          asset: normalizeAssetIdentifier(s.asset),
           shockBps: SecuritySanitizer.sanitizeBps(s.shockBps, 0, -9999, 100_000).value,
         }))
       : undefined;
@@ -162,13 +163,13 @@ export class SimulationRouteHandler {
       priceShocks,
       collateralDeltas: Array.isArray(body.collateralDeltas)
         ? body.collateralDeltas.map((delta: any) => ({
-            asset: String(delta?.asset || ''),
+            asset: normalizeAssetIdentifier(delta?.asset),
             deltaAmount: String(delta?.deltaAmount || '0'),
           }))
         : undefined,
       debtDeltas: Array.isArray(body.debtDeltas)
         ? body.debtDeltas.map((delta: any) => ({
-            asset: String(delta?.asset || ''),
+            asset: normalizeAssetIdentifier(delta?.asset),
             deltaAmount: String(delta?.deltaAmount || '0'),
           }))
         : undefined,

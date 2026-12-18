@@ -11,6 +11,7 @@
 
 import type { Metadata } from 'next';
 import { getSiteUrl } from '@/lib/site-url';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 
 // ---------------------------------------------------------------------------
 // Public constants
@@ -52,8 +53,9 @@ export function buildPoolMetadata(input: PoolMetadataInput): Metadata {
   // users useful context even without the body copy.
   const outcomes =
     outcomeA && outcomeB ? ` — ${outcomeA} vs ${outcomeB}` : '';
+  const safeDescription = sanitizeDisplayText(description).trim();
   const pageDescription =
-    (description && description.trim()) ||
+    safeDescription ||
     `Predict on "${title}"${outcomes}. Join the pool on ${SITE_NAME}.`;
 
   const ogImageUrl = `${siteUrl}/api/og/pool/${poolId}`;

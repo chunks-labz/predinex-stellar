@@ -169,6 +169,28 @@ describe("persistent failure tracking", () => {
     });
   });
 
+  it("logs and notifies when a settlement attempt fails", async () => {
+    scanReturns([1]);
+    settlementsResolve(false);
+    const config = makeConfig({ webhookUrl: "https://alerts.example.test" });
+    const poller = new Poller(config);
+
+    await poller.runCycle();
+
+    expect(logger.error).toHaveBeenCalledWith(
+      "settlement_job_failed",
+      expect.objectContaining({
+        settlementsFailed: 1,
+        failedPools: [{ poolId: 1, error: "HostError: auth failed" }],
+      }),
+    );
+    expect(mocks.notify).toHaveBeenCalledWith(
+      config,
+      [expect.objectContaining({ poolId: 1, success: false })],
+      expect.any(Object),
+    );
+  });
+
   it("caps the failure count and evicts the entry at MAX_FAILURE_COUNT", async () => {
     scanReturns([1]);
     settlementsResolve(false);

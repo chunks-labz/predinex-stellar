@@ -6,7 +6,13 @@ This runbook covers deployment, monitoring, incident response, and emergency pro
 
 ## Deployment Procedures
 
-For full deployment instructions, including testnet and mainnet, please refer to the [Deployment Guide](deployment.md).
+For full deployment instructions, including testnet and mainnet, please refer to the [Deployment Guide](deployment.md). Use the [Deployment Verification Checklist](./DEPLOYMENT_VERIFICATION_CHECKLIST.md) as the copyable pre/deploy/post-deploy gate, and confirm key handling against the [Key Custody Requirements](./KEY_CUSTODY_REQUIREMENTS.md).
+
+### Graceful Service Shutdown & Smoke Check
+For verifying clean worker exit on SIGTERM, connection draining, and audit logging during deployments, see [`docs/GRACEFUL_SHUTDOWN.md`](./GRACEFUL_SHUTDOWN.md).
+```bash
+python3 scripts/check-graceful-shutdown.py --command "node dist/server.js" --port 3001
+```
 
 ## Part 2: Monitoring Runbook
 
@@ -37,6 +43,7 @@ For full deployment instructions, including testnet and mainnet, please refer to
 | Metric | Description | Alert When |
 |--------|-------------|-----------|
 | Protocol fee collected | Running total of treasury fees | Drops >50% month-over-month |
+| Fee accumulator growth | Growth of cumulative `treasury_credited` over 15 minutes | `delta > max(25% of baseline, 100 XLM)`; see [Fee Accumulator Growth Monitoring](./FEE_ACCUMULATOR_MONITORING.md) |
 | Participant count | Avg bettors per pool | <2 (no market) |
 | Win/loss distribution | Pool outcome probabilities | Skewed >90/10 |
 | Rate limit triggers | Wallets hitting rate limit | >5% of active users |
@@ -46,7 +53,7 @@ For full deployment instructions, including testnet and mainnet, please refer to
 
 | Metric | Description | Alert When |
 |--------|-------------|-----------|
-| RPC latency | Time to get_pool response | >2s |
+| RPC latency | Settlement bot RPC request latency (p95) | >2s for 10 minutes |
 | Event indexing lag | Time behind latest ledger | >5 minutes |
 | Storage size | Ledger entry count | >100,000 entries |
 | TTL extensions | Per-day maintenance transactions | >1000 txns/day |
@@ -54,38 +61,32 @@ For full deployment instructions, including testnet and mainnet, please refer to
 
 ### Monitoring Dashboard Setup
 
-#### Real-Time Monitoring (Recommended: Grafana + Prometheus)
+#### Real-Time Monitoring (Prometheus + Grafana)
 
-1. **Create datasources:**
-   - Stellar RPC endpoint (via custom script polling)
-   - Event indexer database
-   - Error tracking (Sentry)
+1. **Scrape the settlement bot:** Configure Prometheus to scrape `settlement-bot:3000/metrics` on the same Docker network (Compose exposes port 3000 internally). The endpoint reports RPC request totals by bounded operation/outcome labels and a latency histogram. Existing `/health/live`, `/health/ready`, and `/health/metrics` endpoints remain available.
 
-2. **Set up dashboards:**
+  ```yaml
+  scrape_configs:
+    - job_name: predinex-settlement-bot
+          metrics_path: /metrics
+          static_configs:
+             - targets: ["settlement-bot:3000"]
+  ```
+
+2. **Load alert rules:** Add [`../bot/monitoring/prometheus-alerts.yml`](../bot/monitoring/prometheus-alerts.yml) to Prometheus `rule_files`. It includes a scrape-availability alert and multi-window RPC error-budget burn alerts. Configure Alertmanager routing for `severity: sev1` and `severity: sev2` using the incident policy below.
+
+3. **Set up dashboards:**
    - **Overview:** Active pools, 24h volume, settlement rate
    - **Transactions:** Success rates, latency, error breakdown
    - **Treasury:** Fee collection, withdrawal rate limits
    - **Incidents:** Alert history, dispute count, frozen pools
 
-3. **Configure alerts:**
-   ```yaml
-   # Example Prometheus alert rules
-   - alert: HighFailureRate
-     expr: rate(create_pool_failures[5m]) / rate(create_pool_total[5m]) > 0.02
-     for: 10m
-     labels:
-       severity: critical
-     annotations:
-       summary: "Create pool failure rate >2%"
-   
-   - alert: LargeVolumeSpike
-     expr: increase(place_bet_volume[1h]) > 2 * avg_over_time(place_bet_volume[7d])
-     for: 15m
-     labels:
-       severity: warning
-   ```
+4. **RPC SLO and error budget:** The initial SLI is successful bot-to-Soroban RPC requests divided by all measured requests, including retries, over a rolling 30-day window. The initial SLO is 99.5% success (0.5% error budget). Review this target against production history before treating it as a contractual availability commitment. The supplied rules alert on fast (14.4x) and sustained (6x) budget burn; they do not infer success from readiness probes.
 
-#### Event Indexing Queries
+#### Event Indexing Queries (external indexers only)
+
+These SQL examples apply only if an independently operated indexer provides
+these tables; this repository does not provision them.
 
 ```sql
 -- Active pools by status
@@ -143,7 +144,13 @@ WHERE status = 'Settled' AND claimed_amount < net_payout;
 
 ### Incident Severity Classification
 
-#### Severity 1: Critical
+Severity describes customer/funds impact and is authoritative for alert labels,
+response targets, and incident records. Escalation contacts are routing steps,
+not a second severity scale. If an exploit is suspected, classify by impact
+(normally Severity 1 when funds or contract integrity are at risk) and escalate
+immediately to security, legal, and executive contacts.
+
+#### Severity 1 (`sev1`): Critical
 **Impact:** Funds at risk, contract frozen, settlement failure
 
 **Response time:** Immediate (within 5 minutes)  
@@ -159,7 +166,7 @@ WHERE status = 'Settled' AND claimed_amount < net_payout;
 - Settlement producing negative payouts
 - Mass contract panic due to bug report
 
-#### Severity 2: High
+#### Severity 2 (`sev2`): High
 **Impact:** Feature unavailable, degraded performance, data inconsistency
 
 **Response time:** 30 minutes  
@@ -175,7 +182,7 @@ WHERE status = 'Settled' AND claimed_amount < net_payout;
 - Betting disabled but settlement works
 - Event indexing 1+ hour behind
 
-#### Severity 3: Medium
+#### Severity 3 (`sev3`): Medium
 **Impact:** Minor feature degradation, cosmetic issues, warnings in logs
 
 **Response time:** 4 hours  
@@ -221,7 +228,7 @@ soroban-rpc-client get_events --contract-id $CONTRACT_ID --limit 100
 
 # Check treasury balance
 stellar contract invoke --id $CONTRACT_ID --network mainnet \
-  -- get_treasury
+   -- get_treasury_balance
 
 # Verify RPC connectivity
 soroban-rpc-client health-check
@@ -359,14 +366,15 @@ SELECT SUM(amount) FROM claims WHERE pool_id = <affected_pool>;
 
 #### Event Indexing Lagging >5 Minutes
 
+This procedure applies only when an external indexer is deployed; this
+repository does not include that service.
+
 **Diagnosis:**
 ```bash
-# Check indexer cursor vs. ledger tip
-soroban-rpc-client get_latest_ledger  # Current ledger
-soroban-rpc-client get_indexed_ledger  # Indexed up to
-
-# Check indexer service logs
-kubectl logs deployment/soroban-indexer -f
+# Compare the external indexer's persisted cursor with the latest ledger.
+# Use the RPC provider's documented CLI/API for the current ledger and the
+# actual indexer's deployment tooling/logs for its cursor and worker status.
+soroban-rpc-client get_latest_ledger
 ```
 
 **Resolution:**
@@ -396,146 +404,64 @@ stellar contract info --id <SAC_ADDRESS> --network mainnet
 
 ---
 
-## Part 4: Database & State Management
+## Part 4: Indexed Data Backup & Restore
 
-### Backup Procedures
+The repository does not deploy or define a durable off-chain indexer database.
+The web activity view reads events from the configured Soroban RPC endpoint and
+keeps only a short-lived in-process cache; the API market source is also
+in-memory. These caches are not backups. Contract state remains on Stellar and
+is separate from any external indexer's database. Before operating a separate
+indexer, document its actual database, schema/version, RPC/archive source,
+retention, backup destination, and owner here; the commands below are generic
+PostgreSQL examples and are not an enabled repository service.
 
-#### Before Each Mainnet Deployment
+### Back up an externally operated PostgreSQL indexer
 
-1. **Export contract state:**
-   ```bash
-   # Fetch all pools
-   stellar contract invoke --id $CONTRACT_ID --network mainnet \
-     -- get_pools --start_id 0 --count 10000 \
-     > /backup/pools_$(date +%Y%m%d_%H%M%S).json
-   
-   # Fetch treasury state
-   stellar contract invoke --id $CONTRACT_ID --network mainnet \
-     -- get_treasury > /backup/treasury_$(date +%Y%m%d_%H%M%S).json
-   ```
-
-2. **Export indexer database:**
-   ```bash
-   # Dump to local file
-   pg_dump -U postgres predinex_indexer \
-     | gzip > /backup/indexer_$(date +%Y%m%d_%H%M%S).sql.gz
-   
-   # Verify backup size
-   ls -lh /backup/
-   ```
-
-3. **Verify backups are recoverable:**
-   ```bash
-   # Test database restore
-   gunzip < /backup/indexer_latest.sql.gz | psql -U postgres predinex_test
-   ```
-
-4. **Upload to secure storage:**
-   ```bash
-   # AWS S3 (encrypted)
-   aws s3 cp /backup/ s3://predinex-backups-encrypted/ \
-     --sse AES256 --recursive
-   
-   # Verify upload
-   aws s3 ls s3://predinex-backups-encrypted/
-   ```
-
-#### Automatic Daily Backups
-
-```yaml
-# Kubernetes CronJob
-apiVersion: batch/v1
-kind: CronJob
-metadata:
-  name: predinex-backup
-spec:
-  schedule: "0 2 * * *"  # 2am UTC daily
-  jobTemplate:
-    spec:
-      template:
-        spec:
-          containers:
-          - name: backup
-            image: postgres:16
-            command:
-            - /bin/sh
-            - -c
-            - |
-              pg_dump $DATABASE_URL | gzip | \
-              aws s3 cp - s3://predinex-backups/daily-$(date +%Y%m%d).sql.gz --sse AES256
-            env:
-            - name: DATABASE_URL
-              valueFrom:
-                secretKeyRef:
-                  name: predinex-db
-                  key: url
-```
-
-### Data Recovery
-
-#### Recover from Database Backup
+For an external indexer, take an encrypted, access-controlled backup on a
+defined schedule and before schema changes. Record the last fully indexed
+ledger alongside each backup. Keep at least one off-host copy and periodically
+restore into an isolated database to verify it is usable.
 
 ```bash
-# 1. Identify backup point
-ls -lh /backup/ | grep -i predinex
-
-# 2. Stop indexer (prevent new writes during recovery)
-kubectl scale deployment soroban-indexer --replicas=0
-
-# 3. Restore database
-gunzip < /backup/indexer_2025-01-15_120000.sql.gz | psql $DATABASE_URL
-
-# 4. Verify recovery
-psql $DATABASE_URL -c "SELECT COUNT(*) FROM pools;"
-psql $DATABASE_URL -c "SELECT MAX(indexed_ledger) FROM indexer_state;"
-
-# 5. Restart indexer to catch up
-kubectl scale deployment soroban-indexer --replicas=1
+# Set DATABASE_URL via the deployment's secret manager; do not put credentials
+# in shell history or commit them. Store the resulting dump in approved storage.
+umask 077
+pg_dump --format=custom --no-owner "$DATABASE_URL" \
+  --file="/secure-backup/indexer-$(date -u +%Y%m%dT%H%M%SZ).dump"
 ```
 
-#### Sync Indexer with Contract State
+Also export the contract's current state for comparison when needed. The
+supported pool views are `get_pool_count` and `get_pools_batch` (IDs start at 1;
+batch size is capped at 100); use a client compatible with the deployed
+contract version. Do not treat this current-state snapshot as a replacement
+for historical events or an indexer database backup.
 
-If indexer is permanently corrupted:
+### Restore an external indexer
 
-```bash
-# 1. Clear all indexed data
-psql $DATABASE_URL -c "TRUNCATE TABLE bets, pools, claims CASCADE;"
+1. Pause indexer writes/consumers and preserve the damaged database for
+   investigation. Identify a verified dump and its corresponding indexed-ledger
+   cursor.
+2. Restore to a new, empty database first, using the service's secret-managed
+   connection string:
 
-# 2. Fetch contract state snapshot
-stellar contract invoke --id $CONTRACT_ID --network mainnet \
-  -- get_pools --start_id 0 --count 10000 > /tmp/pools.json
+   ```bash
+   pg_restore --no-owner --dbname="$RESTORE_DATABASE_URL" \
+     /secure-backup/indexer-<timestamp>.dump
+   ```
 
-# 3. Reconstruct from events
-soroban-rpc-client get_events \
-  --contract-id $CONTRACT_ID \
-  --start-ledger 0 \
-  --limit 100000 > /tmp/events.json
+3. Validate schema version, row counts, uniqueness constraints, and that the
+   stored cursor matches the backup record. Compare representative current pool
+   records with `get_pools_batch` through the configured Soroban RPC.
+4. Restart the indexer from the next ledger after the recorded cursor. If the
+   backup is unusable, rebuild using the actual indexer's replay procedure from
+   an archive-capable event source; RPC event retention may not reach ledger 1.
+   Current contract state cannot reconstruct every historical event or time
+   series, so identify and document any irrecoverable history before cutover.
+5. Cut over only after the indexer has caught up and consistency checks pass;
+   retain the old database and restore logs according to the incident policy.
 
-# 4. Replay events to rebuild state
-python3 scripts/replay_events.py /tmp/events.json
-
-# 5. Verify consistency
-./scripts/verify_indexer_consistency.sh
-```
-
-#### State Recovery After Contract Upgrade
-
-If a contract upgrade introduces state schema changes:
-
-```bash
-# 1. Verify old contract still responds
-stellar contract invoke --id $OLD_CONTRACT_ID --network mainnet \
-  -- get_pools --start_id 0 --count 10 
-
-# 2. Migrate data if needed
-python3 scripts/migrate_state.py \
-  --old-contract $OLD_CONTRACT_ID \
-  --new-contract $NEW_CONTRACT_ID \
-  --network mainnet
-
-# 3. Run verification tests
-cargo test --test integration_tests -- --nocapture
-```
+This procedure restores off-chain indexed data only. It does not roll back,
+restore, or modify on-chain contract state.
 
 ---
 
@@ -694,11 +620,10 @@ stellar contract invoke --id $CONTRACT_ID \
    stellar contract deploy --wasm ... --network testnet
    ```
 
-2. **Backup current state:**
-   ```bash
-   stellar contract invoke --id $CONTRACT_ID --network mainnet \
-     -- get_pools --start_id 0 --count 10000 > /backup/pools_before_upgrade.json
-   ```
+2. **Record current state:** Save the contract ID, deployed WASM hash, current
+   pool count, and an export of pools using `get_pools_batch` in pages of at
+   most 100 (starting at pool ID 1). This current-state export is a comparison
+   aid, not a backup of historical events or on-chain state.
 
 3. **Deploy upgraded contract:**
    ```bash
@@ -722,9 +647,9 @@ stellar contract invoke --id $CONTRACT_ID \
    stellar contract invoke --id $NEW_CONTRACT_ID --network mainnet \
      -- get_pool_count
 
-   # Compare pools match
+    # Compare a sample of pools (batch size is capped at 100; IDs start at 1)
    stellar contract invoke --id $NEW_CONTRACT_ID --network mainnet \
-     -- get_pools --start_id 0 --count 10 > /tmp/pools_after.json
+       -- get_pools_batch --start_id 1 --count 10 > /tmp/pools_after.json
    ```
 
 6. **Switch frontend:**
@@ -793,10 +718,9 @@ stellar contract invoke --id $CONTRACT_ID \
 ### Contacts & Escalation
 
 ```
-Level 1 (Automated): Monitoring alerts → #incidents channel
-Level 2 (On-call): Engineering lead → Slack + phone
-Level 3 (Critical): CTO → All-hands + external stakeholders
-Level 4 (Exploit): CEO → Legal + Investors + Authorities
+Severity 1 (`sev1`): Page primary on-call and CTO; involve security/legal for suspected exploit.
+Severity 2 (`sev2`): Notify engineering on-call and engineering lead.
+Severity 3 (`sev3`): Assign to engineering during business hours and monitor for escalation.
 ```
 
 ---
@@ -813,7 +737,7 @@ stellar contract invoke --id $CONTRACT_ID --source admin --network mainnet \
 
 # Check treasury balance
 stellar contract invoke --id $CONTRACT_ID --source admin --network mainnet \
-  -- get_treasury
+   -- get_treasury_balance
 
 # View recent events
 soroban-rpc-client get_events \

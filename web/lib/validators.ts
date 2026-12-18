@@ -18,6 +18,9 @@ export const MIN_OUTCOMES = 2;
 export const MAX_OUTCOMES = 10;
 export const DEFAULT_PROTOCOL_FEE_BPS = 200;
 export const MAX_PROTOCOL_FEE_BPS = 1000;
+export const MIN_SLIPPAGE_PERCENT = 0.01;
+export const MAX_SLIPPAGE_PERCENT = 5;
+export const DEFAULT_SLIPPAGE_PERCENT = 0.5;
 
 export type SettlementType = 'oracle' | 'twap' | 'manual';
 export const SETTLEMENT_TYPES: SettlementType[] = ['oracle', 'twap', 'manual'];
@@ -147,6 +150,31 @@ export function validateBetAmount(amount: number): { valid: boolean; error?: str
   return { valid: true };
 }
 
+export type SlippageErrorCode = 'required' | 'invalid' | 'nonPositive' | 'belowMin' | 'aboveMax';
+
+export function validateSlippage(
+  value: string | number
+): { valid: boolean; error?: string; code?: SlippageErrorCode } {
+  if (typeof value === 'string' && value.trim() === '') {
+    return { valid: false, error: 'Slippage is required', code: 'required' };
+  }
+
+  const parsed = typeof value === 'number' ? value : Number(value.trim());
+  if (!Number.isFinite(parsed)) {
+    return { valid: false, error: 'Slippage must be a number', code: 'invalid' };
+  }
+  if (parsed <= 0) {
+    return { valid: false, error: 'Slippage must be greater than 0', code: 'nonPositive' };
+  }
+  if (parsed < MIN_SLIPPAGE_PERCENT) {
+    return { valid: false, error: `Slippage must be at least ${MIN_SLIPPAGE_PERCENT}%`, code: 'belowMin' };
+  }
+  if (parsed > MAX_SLIPPAGE_PERCENT) {
+    return { valid: false, error: `Slippage must be ${MAX_SLIPPAGE_PERCENT}% or less`, code: 'aboveMax' };
+  }
+  return { valid: true };
+}
+
 /**
  * Limits a bet amount has to respect, in XLM.
  *
@@ -199,16 +227,33 @@ export function clampBetAmount(
 
 /**
  * Validate Stellar address format
- * @param address Stellar address (G... strkey)
+ * @param address Stellar address (G... or C... strkey)
  * @returns Validation result
  */
 export function validateStellarAddress(address: string): { valid: boolean; error?: string } {
-  if (!address) {
+  if (typeof address !== 'string' || address.trim().length === 0) {
     return { valid: false, error: 'Address is required' };
   }
+  const trimmed = address.trim();
   // Stellar strkeys use base32 characters A-Z and 2-7.
-  if (!address.match(/^[GC][A-Z2-7]{55}$/)) {
+  if (!/^[GC][A-Z2-7]{55}$/.test(trimmed)) {
     return { valid: false, error: 'Invalid Stellar address format' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Validate Stellar wallet public key address format (G... strkey).
+ * @param address Stellar account public key
+ * @returns Validation result
+ */
+export function validateWalletAddress(address: string): { valid: boolean; error?: string } {
+  if (typeof address !== 'string' || address.trim().length === 0) {
+    return { valid: false, error: 'Wallet address is required' };
+  }
+  const trimmed = address.trim();
+  if (!/^G[A-Z2-7]{55}$/.test(trimmed)) {
+    return { valid: false, error: 'Invalid Stellar wallet address format' };
   }
   return { valid: true };
 }

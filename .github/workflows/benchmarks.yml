@@ -22,17 +22,17 @@ jobs:
         working-directory: ./contracts/predinex
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Check out base branch for comparison
         if: github.event_name == 'pull_request'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           path: base-branch
 
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: "1.92.0"
 
@@ -187,7 +187,7 @@ jobs:
 
       - name: Post PR comment
         if: always() && github.event_name == 'pull_request' && steps.compare.outputs.comment_path != ''
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         env:
           BENCHMARK_COMMENT_PATH: ${{ steps.compare.outputs.comment_path }}
         with:
@@ -221,7 +221,7 @@ jobs:
 
       - name: Upload benchmark artifacts
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: contract-benchmarks-${{ github.run_id }}
           path: ${{ runner.temp }}/benchmarks/
