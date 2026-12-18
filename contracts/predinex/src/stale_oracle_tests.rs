@@ -98,7 +98,7 @@ fn test_default_threshold_is_zero() {
 /// #1753 — Explicit error exists for unsupported oracle decimals.
 #[test]
 fn test_unsupported_oracle_decimals_error_code() {
-    assert_eq!(crate::ContractError::UnsupportedOracleDecimals as u32, 96);
+    assert_eq!(crate::ContractError::UnsupportedOracleDecimals as u32, 105);
 }
 
 // ─── Fresh oracle: wagers and settlement succeed ──────────────────────────
