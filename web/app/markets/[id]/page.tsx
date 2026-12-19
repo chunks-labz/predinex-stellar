@@ -38,6 +38,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import Tooltip from "../../../components/ui/Tooltip";
 import { readMarketDetail, writeMarketDetail } from "../../lib/market-detail-cache";
+import { readPoolCache } from "../../lib/market-list-cache";
 import { classifyConnectivityIssue, getConnectivityMessage } from "../../lib/network-errors";
 import { DEFAULT_MARKETS_HREF, getLastMarketsHref } from "../../lib/market-nav";
 
@@ -446,9 +447,31 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                             : pool.settled
                             ? `Resolved: ${pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB} won.`
                             : pool.status === 'disputed'
-                                ? 'Resolution is under dispute and not final yet.'
+                                ? 'Resolution is under dispute and not final yet. Claims and normal resolution actions are paused until review completes.'
                                 : `Resolves to ${pool.outcomeA} or ${pool.outcomeB} after the market closes (${formatMarketDeadline(pool.expiry)}).`}
                     </p>
+
+                    {pool.status === 'disputed' && (
+                        <div
+                            className="mb-6 rounded-xl border border-orange-500/30 bg-orange-500/10 p-4"
+                            role="alert"
+                            aria-label="Pool disputed"
+                            data-testid="disputed-banner"
+                        >
+                            <div className="flex items-start gap-3">
+                                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-orange-400" aria-hidden="true" />
+                                <div>
+                                    <p className="font-semibold text-orange-300">This market is under dispute</p>
+                                    <p className="mt-1 text-sm text-orange-200/90">
+                                        Betting and claim actions are paused while the dispute is reviewed.
+                                        {disputeEvents.length > 0 && disputeEvents[disputeEvents.length - 1]?.timestamp
+                                            ? ` Last dispute update: ${new Date(disputeEvents[disputeEvents.length - 1].timestamp * 1000).toLocaleString()}.`
+                                            : ''}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
 
                     {/* Resolution outcome banner — issue 1629 */}
                     {pool.status !== 'deprecated' && pool.settled && pool.winningOutcome !== undefined && pool.winningOutcome !== null && (

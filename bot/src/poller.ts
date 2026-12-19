@@ -50,6 +50,7 @@ import { injectWorkerTraceHeaders, withWorkerSpan } from "./tracing.js";
 import { notify } from "./webhook.js";
 import { fetchOracleWithRetry } from "./oracle-client.js";
 import { getUpstreamTimeoutMetrics } from "./upstream-metrics.js";
+import { DisputeSlaMonitor, runDisputeSlaCheck } from "./dispute-sla-monitor.js";
 
 // ─── Oracle hook ─────────────────────────────────────────────────────────────
 
@@ -325,11 +326,15 @@ export class Poller {
   private pendingPoolsCount = 0;
   /** AbortController for interrupting in-flight operations on shutdown */
   private abortController: AbortController | null = null;
+  private readonly disputeSlaMonitor: DisputeSlaMonitor | null;
 
   constructor(config: BotConfig) {
     this.config = config;
     this.client = new ContractClient(config);
     this.executor = new Executor(config);
+    this.disputeSlaMonitor = config.disputeSlaEnabled
+      ? new DisputeSlaMonitor({ thresholdSeconds: config.disputeSlaSeconds })
+      : null;
     // Generate a short instance ID from the bot's public key for logging
     this.instanceId = config.botPublicKey.slice(0, 10);
   }
@@ -415,6 +420,31 @@ export class Poller {
         poolsExpiredUnsettled,
         cycle: this.cycleCount,
       });
+
+      // ── Dispute SLA monitor (non-blocking for settlement cycle) ────────
+      if (this.disputeSlaMonitor) {
+        try {
+          const breaches = await runDisputeSlaCheck({
+            config: this.config,
+            getPoolCount: () => this.client.getPoolCount(),
+            getPoolsBatch: (startId, count) => this.client.getPoolsBatch(startId, count),
+            monitor: this.disputeSlaMonitor,
+          });
+          if (breaches.length > 0) {
+            logger.warn("disputed_pool_sla_breaches_detected", {
+              alert: "disputed_pool_sla_breach",
+              count: breaches.length,
+              poolIds: breaches.map((b) => b.poolId),
+              thresholdSeconds: this.config.disputeSlaSeconds,
+            });
+          }
+        } catch (err) {
+          logger.warn("dispute_sla_check_failed", {
+            error: String(err),
+            cycle: this.cycleCount,
+          });
+        }
+      }
 
       if (poolsExpiredUnsettled === 0) {
         logger.info("No expired unsettled pools found");

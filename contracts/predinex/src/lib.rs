@@ -34,6 +34,7 @@ mod fuzz;
 mod fuzz_tests;
 mod integration_tests;
 mod issue_1621_1624_tests;
+mod issue_1865_tests;
 mod issue_1704_tests;
 mod issue_1705_tests;
 mod issue_1706_tests;
