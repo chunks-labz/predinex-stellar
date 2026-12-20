@@ -19,3 +19,7 @@
 - [API Rate Limits](./RATE_LIMITS.md) — limit tiers, buckets per key or IP, response headers, `429` responses, and retry guidance.
 - [Glossary of Market Terms](./GLOSSARY.md) — definitions for market, position, outcome, collateral, oracle, resolution, settlement and related terms.
 - [Collateral Approval Flow](./COLLATERAL_APPROVAL.md) — steps before a first trade, what each wallet prompt moves, and how to revoke access.
+- [API Integration Examples](./API_INTEGRATION_EXAMPLES.md) — copyable request, response, and error examples for documented API endpoints.
+- [Database Backup Restore Drill](./BACKUP_RESTORE_DRILL.md) — automated backup fixture restore drill and schema/data verification.
+- [Graceful Shutdown Smoke Check](./GRACEFUL_SHUTDOWN.md) — SIGTERM smoke check, worker draining, and deployment logging.
+- [Pool Stake-Cap Configuration](./STAKE_CAP.md) — contract field, setter/getter API, error codes, frontend UX states, and operator CLI examples.
