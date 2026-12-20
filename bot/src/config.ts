@@ -86,6 +86,10 @@ export interface BotConfig {
   // Retry
   maxRetries: number;
   retryBaseDelayMs: number;
+  /** Maximum Stellar RPC retries allowed within rpcRetryBudgetWindowMs (#1763). */
+  rpcRetryBudgetMax?: number;
+  /** Sliding window length in ms for the Stellar RPC retry budget (#1763). */
+  rpcRetryBudgetWindowMs?: number;
 
   // Notifications
   webhookUrl: string | null;
@@ -300,6 +304,12 @@ export function loadConfig(): BotConfig {
 
   const maxRetries = parsePositiveInt(optionalEnv("MAX_RETRIES", "3"), "MAX_RETRIES", errors);
   const retryBaseDelayMs = parsePositiveInt(optionalEnv("RETRY_BASE_DELAY_MS", "1000"), "RETRY_BASE_DELAY_MS", errors);
+  const rpcRetryBudgetMax = parsePositiveInt(optionalEnv("RPC_RETRY_BUDGET_MAX", "30"), "RPC_RETRY_BUDGET_MAX", errors);
+  const rpcRetryBudgetWindowMs = parsePositiveInt(
+    optionalEnv("RPC_RETRY_BUDGET_WINDOW_MS", "60000"),
+    "RPC_RETRY_BUDGET_WINDOW_MS",
+    errors,
+  );
 
   const webhookUrl = process.env["WEBHOOK_URL"]?.trim() || null;
   if (webhookUrl !== null) {
@@ -400,6 +410,8 @@ export function loadConfig(): BotConfig {
     txPollMaxAttempts,
     maxRetries,
     retryBaseDelayMs,
+    rpcRetryBudgetMax,
+    rpcRetryBudgetWindowMs,
     webhookUrl,
     webhookSecret,
     ...(webhookConsumerName ? { webhookConsumerName } : {}),

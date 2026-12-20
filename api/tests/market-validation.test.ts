@@ -161,6 +161,7 @@ describe('POST /api/markets (Issue #1434)', () => {
   it('rejects invalid payloads with a 400 and field-level details', async () => {
     const res = await request(app)
       .post('/api/markets')
+      .set('Idempotency-Key', 'validation-invalid-1')
       .send({ title: '', outcomes: ['Yes'], closeTime: 1 });
 
     expect(res.status).toBe(400);
@@ -176,7 +177,10 @@ describe('POST /api/markets (Issue #1434)', () => {
 
   it('passes a valid payload to the creator unchanged', async () => {
     const payload = valid({ closeTime: Math.floor(Date.now() / 1000) + 3_600 });
-    const res = await request(app).post('/api/markets').send(payload);
+    const res = await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', 'validation-valid-1')
+      .send(payload);
 
     expect(res.status).toBe(201);
     expect(res.body.data).toEqual(created);
@@ -186,6 +190,7 @@ describe('POST /api/markets (Issue #1434)', () => {
   it('returns 501 for a valid payload when no creator is configured', async () => {
     const res = await request(buildApp(false))
       .post('/api/markets')
+      .set('Idempotency-Key', 'validation-no-creator-1')
       .send(valid({ closeTime: Math.floor(Date.now() / 1000) + 3_600 }));
 
     expect(res.status).toBe(501);

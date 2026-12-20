@@ -39,4 +39,20 @@ describe('observability routes', () => {
     expect(response.status).toBe(200);
     expect(response.body.data).toMatchObject({ feed: 'pool:42', stale: false });
   });
+
+  it('rejects future or non-numeric updatedAt timestamps with 400 VALIDATION_ERROR (#1766)', async () => {
+    const future = await request(app)
+      .post('/api/observability/oracle-feeds')
+      .set('x-api-key', ADMIN_KEY)
+      .send({ feed: 'pool:42', updatedAt: Date.now() + 600_000 });
+    expect(future.status).toBe(400);
+    expect(future.body.error.code).toBe('VALIDATION_ERROR');
+
+    const coerced = await request(app)
+      .post('/api/observability/oracle-feeds')
+      .set('x-api-key', ADMIN_KEY)
+      .send({ feed: 'pool:42', updatedAt: null });
+    expect(coerced.status).toBe(400);
+    expect(coerced.body.error.code).toBe('VALIDATION_ERROR');
+  });
 });

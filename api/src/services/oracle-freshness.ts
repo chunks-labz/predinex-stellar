@@ -10,10 +10,12 @@ export interface FeedFreshnessRecord {
 
 export interface OracleFreshnessMonitorOptions {
   thresholdSeconds?: number;
+  maxFutureSkewSeconds?: number;
   now?: () => number;
 }
 
 const DEFAULT_THRESHOLD_SECONDS = 900;
+const DEFAULT_MAX_FUTURE_SKEW_SECONDS = 60;
 
 function normalizeFeed(feed: string): string {
   const value = feed.trim();
@@ -35,6 +37,7 @@ function escapeLabel(value: string): string {
 
 export class OracleFreshnessMonitor {
   private readonly thresholdSeconds: number;
+  private readonly maxFutureSkewMs: number;
   private readonly now: () => number;
   private readonly feeds = new Map<string, number | null>();
   private readonly alertActive = new Set<string>();
@@ -43,6 +46,12 @@ export class OracleFreshnessMonitor {
     this.thresholdSeconds =
       options.thresholdSeconds ??
       positiveInt(process.env.ORACLE_FEED_FRESHNESS_THRESHOLD_SECS, DEFAULT_THRESHOLD_SECONDS);
+    const maxFutureSkewSeconds =
+      options.maxFutureSkewSeconds ?? DEFAULT_MAX_FUTURE_SKEW_SECONDS;
+    if (!Number.isFinite(maxFutureSkewSeconds) || maxFutureSkewSeconds < 0) {
+      throw new TypeError('maxFutureSkewSeconds must be a non-negative finite number');
+    }
+    this.maxFutureSkewMs = maxFutureSkewSeconds * 1000;
     this.now = options.now ?? Date.now;
   }
 
@@ -54,12 +63,18 @@ export class OracleFreshnessMonitor {
 
   recordUpdate(feed: string, updatedAt?: number): FeedFreshnessRecord {
     const normalized = normalizeFeed(feed);
-    const at = updatedAt ?? this.now();
-    if (!Number.isFinite(at) || at < 0) throw new TypeError('updatedAt must be a non-negative finite timestamp');
+    const currentNow = this.now();
+    const at = updatedAt ?? currentNow;
+    if (typeof at !== 'number' || !Number.isFinite(at) || at < 0) {
+      throw new TypeError('updatedAt must be a non-negative finite timestamp');
+    }
+    if (at > currentNow + this.maxFutureSkewMs) {
+      throw new TypeError('updatedAt exceeds allowed future clock skew');
+    }
 
     this.feeds.set(normalized, at);
     this.alertActive.delete(normalized);
-    const record = this.toRecord(normalized, this.now());
+    const record = this.toRecord(normalized, currentNow);
     logger.info('oracle_feed_updated', {
       feed: record.feed,
       lastSuccessfulUpdateAt: record.lastSuccessfulUpdateAt,

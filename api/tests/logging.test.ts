@@ -12,6 +12,8 @@ import { apiErrorHandler, apiNotFoundHandler } from '../src/middleware/error-han
 import { injectTraceHeaders } from '../src/middleware/tracing.js';
 import { PositionIndexer } from '../src/services/position-indexer.js';
 import { InMemoryPositionSource } from '../src/routes/positions.js';
+import { requireAdmin } from '../src/middleware/auth.js';
+import { createRateLimitMiddleware, RateLimiter } from '../src/middleware/rate-limit.js';
 
 function buildApp() {
   const app = express();
@@ -192,5 +194,46 @@ describe('indexer correlation (Issue #1707)', () => {
     expect(lines).toHaveLength(2);
     expect(lines.every((line) => line.correlationId === lines[0].correlationId)).toBe(true);
     expect(lines[0].correlationId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('includes request correlation IDs in auth and rate-limit rejection logs and responses (#1767)', async () => {
+    const { stderr } = captureStdio();
+    const gated = express();
+    gated.use(requestContextMiddleware);
+    gated.get('/admin-only', requireAdmin, (_req, res) => res.json({ ok: true }));
+    gated.get(
+      '/limited',
+      createRateLimitMiddleware(new RateLimiter({ windowMs: 60_000, maxRequests: 1 })),
+      (_req, res) => res.json({ ok: true })
+    );
+
+    const unauth = await request(gated)
+      .get('/admin-only')
+      .set('X-Correlation-ID', 'auth-corr-1767');
+    expect(unauth.status).toBe(401);
+    expect(unauth.body.error.correlationId).toBe('auth-corr-1767');
+
+    await request(gated).get('/limited').set('X-Correlation-ID', 'rl-corr-ok');
+    const throttled = await request(gated)
+      .get('/limited')
+      .set('X-Correlation-ID', 'rl-corr-1767');
+    expect(throttled.status).toBe(429);
+    expect(throttled.body.error.correlationId).toBe('rl-corr-1767');
+
+    const warnings = parseLines(stderr);
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'auth_unauthorized',
+        correlationId: 'auth-corr-1767',
+      })
+    );
+    expect(warnings).toContainEqual(
+      expect.objectContaining({
+        level: 'warn',
+        msg: 'rate_limit_exceeded',
+        correlationId: 'rl-corr-1767',
+      })
+    );
   });
 });

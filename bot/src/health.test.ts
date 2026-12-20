@@ -2,7 +2,7 @@
  * Unit tests for the health check HTTP server.
  * Uses a minimal fake in place of Poller so we don't need a live Stellar RPC.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { HealthServer } from "./health.js";
 import { observeRpcCall, renderRpcMetrics, resetRpcMetrics } from "./rpc-metrics.js";
 import type { Poller } from "./poller.js";
@@ -386,5 +386,39 @@ describe("HealthServer", () => {
       { "x-operator-id": "operator-2" },
     );
     expect(otherOperator.status).toBe(200);
+  });
+
+  it("attaches request correlation IDs to HealthServer HTTP logs and response headers (#1767)", async () => {
+    const stdout: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk));
+      return true;
+    });
+
+    try {
+      server = new HealthServer(makeFakePoller(), 0);
+      await server.start();
+      baseUrl = `http://127.0.0.1:${server.boundPort}`;
+
+      const res = await fetch(`${baseUrl}/healthz`, {
+        headers: { "X-Correlation-ID": "bot-health-corr-1767" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-correlation-id")).toBe("bot-health-corr-1767");
+
+      const parsed = stdout
+        .join("")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const reqLog = parsed.find((line) => line.msg === "health_http_request");
+      expect(reqLog).toMatchObject({
+        correlationId: "bot-health-corr-1767",
+        path: "/healthz",
+        statusCode: 200,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

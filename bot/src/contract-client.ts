@@ -19,8 +19,8 @@ import {
 import type { BotConfig } from "./config.js";
 import type { Pool, PoolStatus } from "./types.js";
 import { logger } from "./logger.js";
-import { withRetry } from "./retry.js";
-import { observeRpcCall } from "./rpc-metrics.js";
+import { RetryBudget, withRetry } from "./retry.js";
+import { observeRpcCall, recordRpcRetry } from "./rpc-metrics.js";
 
 /** Maximum ledger sequence validity window for simulation txns (5 min at ~5s/ledger) */
 const SIMULATE_TIMEOUT_SECS = 60;
@@ -39,6 +39,7 @@ async function simulateContractCall(
   args: xdr.ScVal[],
   config: BotConfig,
   withRpcConcurrency: <T>(fn: () => Promise<T>) => Promise<T> = async (fn) => fn(),
+  retryBudget?: RetryBudget,
 ): Promise<unknown> {
   return withRetry(
     async () => {
@@ -77,6 +78,8 @@ async function simulateContractCall(
       maxRetries: config.maxRetries,
       baseDelayMs: config.retryBaseDelayMs,
       label: `simulateContractCall [${functionName}]`,
+      retryBudget,
+      onRetryAttempt: (outcome) => recordRpcRetry("simulateTransaction", outcome),
       shouldRetry: (err) => {
         const msg = String(err);
         return (
@@ -105,6 +108,7 @@ export class ContractClient {
   /** Bounds concurrent in-flight RPC requests to avoid subscription/connection overload. */
   private rpcInFlight = 0;
   private readonly rpcWaitQueue: Array<() => void> = [];
+  private readonly rpcRetryBudget: RetryBudget;
 
   constructor(config: BotConfig) {
     this.config = config;
@@ -113,8 +117,16 @@ export class ContractClient {
     });
     this.networkPassphrase = config.networkPassphrase;
     this.contractId = config.contractId;
+    this.rpcRetryBudget = new RetryBudget({
+      maxRetriesPerWindow: config.rpcRetryBudgetMax,
+      windowMs: config.rpcRetryBudgetWindowMs,
+    });
     // Use public key for simulation source
     this.sourcePublicKey = config.botPublicKey;
+  }
+
+  getRetryBudgetSnapshot() {
+    return this.rpcRetryBudget.snapshot();
   }
 
   private async withRpcConcurrency<T>(fn: () => Promise<T>): Promise<T> {
