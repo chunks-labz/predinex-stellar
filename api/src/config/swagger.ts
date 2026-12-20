@@ -900,7 +900,24 @@ export const openApiDoc = {
           'non-sensitive metadata only: time, correlation ID, failure category, error class, contract ' +
           'error code, outcome count, title length and seconds to close. See docs/MARKET_CREATION_MONITORING.md.',
         security: [{ apiKey: [] }],
+        parameters: [
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            description: 'Maximum recent failures per page (default 20, capped at 50)',
+            schema: { type: 'integer', minimum: 1, maximum: 50, default: 20 },
+          },
+          {
+            name: 'offset',
+            in: 'query',
+            required: false,
+            description: 'Zero-based offset into recent failure records (0-10000)',
+            schema: { type: 'integer', minimum: 0, maximum: 10000, default: 0 },
+          },
+        ],
         responses: {
+          '400': { description: 'Invalid pagination parameters' },
           '200': {
             description: 'Failure statistics',
             content: {
@@ -1120,6 +1137,46 @@ export const openApiDoc = {
         },
       },
     },
+    '/api/observability/indexer-lag': {
+      get: {
+        summary: 'Collect Soroban RPC and indexer lag metrics (admin only)',
+        security: [{ apiKey: [] }],
+        responses: {
+          '200': { description: 'Current ledger height, indexed height, and lag metrics' },
+          '401': { description: 'Authentication required' },
+          '403': { description: 'Admin access required' },
+          '504': { description: 'Stellar RPC timed out (`RPC_TIMEOUT`)' },
+        },
+      },
+    },
+    '/api/observability/oracle-feeds': {
+      get: {
+        summary: 'List tracked oracle feed freshness records (admin only, paginated)',
+        security: [{ apiKey: [] }],
+        parameters: [
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            description: 'Page size (default 50, capped at 100)',
+            schema: { type: 'integer', minimum: 1, maximum: 100, default: 50 },
+          },
+          {
+            name: 'offset',
+            in: 'query',
+            required: false,
+            description: 'Zero-based offset (0-10000)',
+            schema: { type: 'integer', minimum: 0, maximum: 10000, default: 0 },
+          },
+        ],
+        responses: {
+          '200': { description: 'Paginated oracle feed freshness records' },
+          '400': { description: 'Invalid pagination parameters' },
+          '401': { description: 'Authentication required' },
+          '403': { description: 'Admin access required' },
+        },
+      },
+    },
     '/api/referral': {
       post: { summary: 'Create a referral', security: [{ apiKey: [] }], responses: { '200': { description: 'Success' } } },
     },
@@ -1166,6 +1223,34 @@ export const openApiDoc = {
     },
     '/api/simulation/health': {
       get: { summary: 'Simulation service health', responses: { '200': { description: 'OK' } } },
+    },
+    '/api/webhooks/events': {
+      post: {
+        summary: 'Receive and verify signed inbound webhook events before JSON parsing',
+        parameters: [
+          {
+            name: 'X-Predinex-Signature',
+            in: 'header',
+            required: true,
+            description: 'HMAC-SHA256 digest of the raw unparsed request body (`sha256=<hex>`)',
+            schema: { type: 'string' },
+          },
+          {
+            name: 'X-Predinex-Timestamp',
+            in: 'header',
+            required: false,
+            description: 'Optional Unix epoch timestamp in seconds for replay protection',
+            schema: { type: 'string' },
+          },
+        ],
+        responses: {
+          '200': { description: 'Webhook signature verified against raw bytes' },
+          '400': { description: 'Invalid JSON payload (checked only after signature passes)' },
+          '401': { description: 'Missing/invalid signature or expired timestamp (`WEBHOOK_SIGNATURE_*`)' },
+          '413': { description: 'Payload exceeds configured limit (`PAYLOAD_TOO_LARGE`)' },
+          '503': { description: 'Webhook secret is not configured (`WEBHOOK_SECRET_NOT_CONFIGURED`)' },
+        },
+      },
     },
   },
   components: {

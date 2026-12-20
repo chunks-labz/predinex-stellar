@@ -5,6 +5,7 @@
 
 import type { NextFunction, Request, Response } from 'express';
 import { logger, serializeError } from '../lib/logger.js';
+import { sendRpcTimeoutResponse } from '../lib/rpc-errors.js';
 import { getRequestCorrelationId } from './request-context.js';
 
 export function apiNotFoundHandler(_req: Request, res: Response): void {
@@ -32,6 +33,9 @@ export function apiErrorHandler(
     method: req.method,
     path: req.originalUrl ?? req.url,
   });
+  if (sendRpcTimeoutResponse(res, err)) {
+    return;
+  }
   res.status(500).json({
     success: false,
     error: {

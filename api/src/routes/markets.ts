@@ -52,7 +52,7 @@
 
 import { Router, Request, Response, NextFunction } from 'express';
 import { rateLimitMiddleware, strictRateLimitMiddleware } from '../middleware/rate-limit.js';
-import { buildPageMeta, parsePagination } from '../services/pagination.js';
+import { buildPageMeta, parseAdminPagination, parsePagination } from '../services/pagination.js';
 import { logger } from '../lib/logger.js';
 import {
   defaultMarketCreationMonitor,
@@ -798,9 +798,30 @@ export function createMarketsRouter(
       sendError(res, 403, 'FORBIDDEN', 'Admin access required');
       return;
     }
+
+    const parsedPage = parseAdminPagination(req.query as Record<string, unknown>, {
+      limit: 20,
+      maxLimit: 50,
+    });
+    if (!parsedPage.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pagination parameters', parsedPage.errors);
+      return;
+    }
+
+    const { params } = parsedPage;
+    const stats = creationMonitor.stats();
+    const recent =
+      params.offset < stats.recent.length
+        ? stats.recent.slice(params.offset, params.offset + params.limit)
+        : [];
+
     res.json({
       success: true,
-      data: creationMonitor.stats(),
+      data: {
+        ...stats,
+        recent,
+      },
+      pagination: buildPageMeta(stats.recent.length, params, recent.length),
       timestamp: new Date().toISOString(),
     });
   });
@@ -847,7 +868,7 @@ export function createMarketsRouter(
         return;
       }
 
-      const parsedPage = parsePagination(req.query as Record<string, unknown>);
+      const parsedPage = parseAdminPagination(req.query as Record<string, unknown>);
       const parsedQuery = parseMarketListQuery(req.query as Record<string, unknown>);
       if (!parsedPage.ok || !parsedQuery.ok) {
         const details = [
@@ -887,9 +908,10 @@ export function createMarketsRouter(
       return;
     }
 
-    const parsedPage = parsePagination(req.query as Record<string, unknown>, {
+    const parsedPage = parseAdminPagination(req.query as Record<string, unknown>, {
       limit: ADMIN_AUDIT_LOG_DEFAULT_LIMIT,
       maxLimit: ADMIN_AUDIT_LOG_MAX_LIMIT,
+      disallowCursorWithOffset: true,
     });
     if (!parsedPage.ok) {
       sendError(res, 400, 'VALIDATION_ERROR', 'Invalid pagination parameters', parsedPage.errors);
@@ -965,8 +987,15 @@ export function createMarketsRouter(
         return true;
       });
 
-      const cursorOffset = cursorId === undefined ? 0 : filteredEntries.findIndex((entry) => entry.id === cursorId) + 1;
-      const page = filteredEntries.slice(cursorOffset, cursorOffset + params.limit);
+      let cursorOffset = params.offset;
+      if (cursorId !== undefined) {
+        const foundIndex = filteredEntries.findIndex((entry) => entry.id === cursorId);
+        cursorOffset = foundIndex === -1 ? filteredEntries.length : foundIndex + 1;
+      }
+      const page =
+        cursorOffset < filteredEntries.length
+          ? filteredEntries.slice(cursorOffset, cursorOffset + params.limit)
+          : [];
       const nextCursor = cursorOffset + page.length < filteredEntries.length ? String(page[page.length - 1]?.id ?? '') : null;
       const prevCursor = cursorId === undefined ? null : String(filteredEntries[Math.max(0, cursorOffset - params.limit)]?.id ?? null);
 

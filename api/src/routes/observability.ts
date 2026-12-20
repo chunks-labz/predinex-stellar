@@ -1,6 +1,8 @@
 import { Router, type Request, type Response } from 'express';
 import { requireAdmin } from '../middleware/auth.js';
 import { logger, serializeError } from '../lib/logger.js';
+import { sendRpcTimeoutResponse } from '../lib/rpc-errors.js';
+import { buildPageMeta, parseAdminPagination } from '../services/pagination.js';
 import {
   defaultIndexerLagMonitor,
   type IndexerLagMonitor,
@@ -35,6 +37,7 @@ export function createObservabilityRouter(services: ObservabilityServices = defa
       const data = await services.indexerLag.collect();
       res.json({ success: true, data, timestamp: new Date().toISOString() });
     } catch (error) {
+      if (sendRpcTimeoutResponse(res, error)) return;
       res.status(500).json({
         success: false,
         error: {
@@ -46,9 +49,36 @@ export function createObservabilityRouter(services: ObservabilityServices = defa
     }
   });
 
-  router.get('/oracle-feeds', (_req: Request, res: Response) => {
-    const data = services.oracleFreshness.check();
-    res.json({ success: true, data, timestamp: new Date().toISOString() });
+  router.get('/oracle-feeds', (req: Request, res: Response) => {
+    const parsedPage = parseAdminPagination(req.query as Record<string, unknown>, {
+      limit: 50,
+      maxLimit: 100,
+    });
+    if (!parsedPage.ok) {
+      res.status(400).json({
+        success: false,
+        error: {
+          code: 'VALIDATION_ERROR',
+          message: 'Invalid pagination parameters',
+          details: parsedPage.errors,
+        },
+        timestamp: new Date().toISOString(),
+      });
+      return;
+    }
+
+    const { params } = parsedPage;
+    const allRecords = services.oracleFreshness.check();
+    const data =
+      params.offset < allRecords.length
+        ? allRecords.slice(params.offset, params.offset + params.limit)
+        : [];
+    res.json({
+      success: true,
+      data,
+      pagination: buildPageMeta(allRecords.length, params, data.length),
+      timestamp: new Date().toISOString(),
+    });
   });
 
   router.post('/oracle-feeds', (req: Request, res: Response) => {

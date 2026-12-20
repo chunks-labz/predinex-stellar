@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { HealthServer } from "./health.js";
 import { observeRpcCall, renderRpcMetrics, resetRpcMetrics } from "./rpc-metrics.js";
+import { signCommand } from "./signed-command.js";
 import type { Poller } from "./poller.js";
 import type { PollerMetrics } from "./types.js";
 
@@ -386,5 +387,48 @@ describe("HealthServer", () => {
       { "x-operator-id": "operator-2" },
     );
     expect(otherOperator.status).toBe(200);
+  });
+
+  it("validates webhook/command HMAC signatures before parsing payloads when commandSecret is configured", async () => {
+    const secret = "bot-cmd-secret-1761";
+    server = new HealthServer(makeFakePoller(), 0, secret);
+    await server.start();
+    baseUrl = `http://127.0.0.1:${server.boundPort}`;
+
+    // Malformed JSON without a valid signature must fail with 401 unauthorized (not 400 JSON parse error)
+    const unsignedMalformed = await postCommand("{bad-json", {
+      "x-operator-id": "operator-sec",
+    });
+    expect(unsignedMalformed.status).toBe(401);
+    expect(await unsignedMalformed.json()).toMatchObject({ status: "unauthorized" });
+
+    // Wrong signature on malformed JSON also fails with 401
+    const badSigMalformed = await postCommand("{bad-json", {
+      "x-operator-id": "operator-sec",
+      "x-predinex-timestamp": String(Math.floor(Date.now() / 1000)),
+      "x-predinex-signature": "sha256=" + "0".repeat(64),
+    });
+    expect(badSigMalformed.status).toBe(401);
+
+    // Valid signature on malformed JSON proceeds to JSON parser and fails with 400
+    const badPayload = "{bad-json";
+    const signedBadPayload = signCommand(badPayload, secret);
+    const validSigMalformed = await postCommand(badPayload, {
+      "x-operator-id": "operator-sec",
+      "x-predinex-timestamp": signedBadPayload.timestamp,
+      "x-predinex-signature": signedBadPayload.signature,
+    });
+    expect(validSigMalformed.status).toBe(400);
+
+    // Valid signature on valid command payload succeeds
+    const validPayload = JSON.stringify({ command: "health" });
+    const signedValid = signCommand(validPayload, secret);
+    const validRes = await postCommand(validPayload, {
+      "x-operator-id": "operator-sec",
+      "x-predinex-timestamp": signedValid.timestamp,
+      "x-predinex-signature": signedValid.signature,
+    });
+    expect(validRes.status).toBe(200);
+    expect(await validRes.json()).toMatchObject({ status: "ok", command: "health" });
   });
 });

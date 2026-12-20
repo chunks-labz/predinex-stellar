@@ -54,7 +54,7 @@ async function main(): Promise<void> {
 
   let healthServer: HealthServer | null = null;
   if (config.healthCheckEnabled) {
-    healthServer = new HealthServer(poller, config.healthCheckPort);
+    healthServer = new HealthServer(poller, config.healthCheckPort, config.botCommandSecret);
     await healthServer.start();
   } else {
     logger.info("Health check server disabled (HEALTH_CHECK_ENABLED=false)");

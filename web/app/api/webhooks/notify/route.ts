@@ -19,6 +19,7 @@
  *     chain concurrently and each would otherwise fan out its own copy.
  */
 
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getRuntimeConfig } from '@/app/lib/runtime-config';
 
@@ -41,7 +42,28 @@ class InvalidJsonError extends Error {
   }
 }
 
-async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promise<unknown> {
+class InvalidWebhookSignatureError extends Error {
+  constructor() {
+    super('Invalid webhook signature');
+    this.name = 'InvalidWebhookSignatureError';
+  }
+}
+
+function verifyInboundSignatureRaw(
+  rawText: string,
+  signatureHeader: string | null,
+  secret: string
+): boolean {
+  if (!signatureHeader || !signatureHeader.startsWith('sha256=')) {
+    return false;
+  }
+  const expected = 'sha256=' + createHmac('sha256', secret).update(rawText).digest('hex');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  const actualBuf = Buffer.from(signatureHeader.trim(), 'utf8');
+  return expectedBuf.length === actualBuf.length && timingSafeEqual(expectedBuf, actualBuf);
+}
+
+async function readRawBodyWithLimit(request: Request, maxBytes: number): Promise<string> {
   const contentLengthHeader = request.headers.get('content-length');
   if (contentLengthHeader !== null) {
     const contentLength = Number(contentLengthHeader.trim());
@@ -87,11 +109,7 @@ async function readJsonBodyWithLimit(request: Request, maxBytes: number): Promis
     }
   }
 
-  try {
-    return JSON.parse(rawText);
-  } catch {
-    throw new InvalidJsonError();
-  }
+  return rawText;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,13 +265,33 @@ export async function POST(request: Request): Promise<NextResponse> {
 
   let body: unknown;
   try {
-    body = await readJsonBodyWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+    const rawText = await readRawBodyWithLimit(request, MAX_WEBHOOK_BODY_BYTES);
+    const inboundSecret = process.env.WEBHOOK_INBOUND_SECRET;
+    if (inboundSecret) {
+      if (
+        !verifyInboundSignatureRaw(
+          rawText,
+          request.headers.get('x-predinex-signature'),
+          inboundSecret
+        )
+      ) {
+        throw new InvalidWebhookSignatureError();
+      }
+    }
+    try {
+      body = JSON.parse(rawText);
+    } catch {
+      throw new InvalidJsonError();
+    }
   } catch (err) {
     if (err instanceof PayloadTooLargeError) {
       return NextResponse.json(
         { error: 'payload_too_large', maxBytes: MAX_WEBHOOK_BODY_BYTES },
         { status: 413 }
       );
+    }
+    if (err instanceof InvalidWebhookSignatureError) {
+      return NextResponse.json({ error: 'invalid_webhook_signature' }, { status: 401 });
     }
     return NextResponse.json({ error: 'invalid_json' }, { status: 400 });
   }

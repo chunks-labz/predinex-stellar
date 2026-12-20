@@ -36,6 +36,7 @@ import { createHash } from "node:crypto";
 import type { Poller } from "./poller.js";
 import { logger } from "./logger.js";
 import { renderRpcMetrics } from "./rpc-metrics.js";
+import { verifySignedCommand, SignedCommandError } from "./signed-command.js";
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -57,13 +58,15 @@ interface CommandRateLimitState {
 export class HealthServer {
   private readonly poller: Poller;
   private readonly port: number;
+  private readonly commandSecret: string | null;
   private server: http.Server | null = null;
   private _boundPort: number | null = null;
   private readonly commandRateLimits = new Map<string, CommandRateLimitState>();
 
-  constructor(poller: Poller, port: number) {
+  constructor(poller: Poller, port: number, commandSecret: string | null = null) {
     this.poller = poller;
     this.port = port;
+    this.commandSecret = commandSecret;
   }
 
   /** The port actually bound after start() resolves (useful when port 0 was requested). */
@@ -248,7 +251,7 @@ export class HealthServer {
     return { allowed: true, remaining: COMMAND_RATE_LIMIT_MAX - existing.count, resetMs: Math.max(0, existing.resetAt - now) };
   }
 
-  private async readJsonBody(req: http.IncomingMessage, maxBytes = 4096): Promise<unknown> {
+  private readRawBody(req: http.IncomingMessage, maxBytes = 4096): Promise<string> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = [];
       let total = 0;
@@ -262,15 +265,7 @@ export class HealthServer {
         chunks.push(chunk);
       });
       req.on("end", () => {
-        if (chunks.length === 0) {
-          resolve({});
-          return;
-        }
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString("utf-8")));
-        } catch {
-          reject(new Error("Invalid JSON body"));
-        }
+        resolve(chunks.length === 0 ? "" : Buffer.concat(chunks).toString("utf-8"));
       });
       req.on("error", reject);
     });
@@ -297,15 +292,50 @@ export class HealthServer {
       return;
     }
 
-    let body: unknown;
+    let rawBody: string;
     try {
-      body = await this.readJsonBody(req);
+      rawBody = await this.readRawBody(req);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const isSize = msg.includes("too large");
       sendJson(res, isSize ? 413 : 400, {
         status: "invalid_argument",
-        error: isSize ? "Request body too large (max 4096 bytes)." : "Request body must be valid JSON.",
+        error: isSize ? "Request body too large (max 4096 bytes)." : "Failed to read request body.",
+      });
+      return;
+    }
+
+    // Verify signed command against unparsed raw body bytes BEFORE JSON.parse (#1761).
+    if (this.commandSecret) {
+      try {
+        const tsHeader = req.headers["x-predinex-timestamp"];
+        const sigHeader = req.headers["x-predinex-signature"];
+        verifySignedCommand({
+          body: rawBody,
+          timestamp: Array.isArray(tsHeader) ? tsHeader[0] : tsHeader,
+          signature: Array.isArray(sigHeader) ? sigHeader[0] : sigHeader,
+          secret: this.commandSecret,
+        });
+      } catch (err) {
+        if (err instanceof SignedCommandError) {
+          sendJson(res, 401, {
+            status: "unauthorized",
+            reason: err.reason,
+            error: err.message,
+          });
+          return;
+        }
+        throw err;
+      }
+    }
+
+    let body: unknown;
+    try {
+      body = rawBody === "" ? {} : JSON.parse(rawBody);
+    } catch {
+      sendJson(res, 400, {
+        status: "invalid_argument",
+        error: "Request body must be valid JSON.",
       });
       return;
     }

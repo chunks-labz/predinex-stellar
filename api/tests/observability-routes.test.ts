@@ -39,4 +39,19 @@ describe('observability routes', () => {
     expect(response.status).toBe(200);
     expect(response.body.data).toMatchObject({ feed: 'pool:42', stale: false });
   });
+
+  it('bounds /api/observability/oracle-feeds pagination parameters', async () => {
+    const res = await request(app)
+      .get('/api/observability/oracle-feeds?limit=1&offset=0')
+      .set('x-api-key', ADMIN_KEY);
+
+    expect(res.status).toBe(200);
+    expect(Array.isArray(res.body.data)).toBe(true);
+    expect(res.body.pagination).toMatchObject({ limit: 1, offset: 0 });
+
+    const badOffset = await request(app)
+      .get('/api/observability/oracle-feeds?offset=10001')
+      .set('x-api-key', ADMIN_KEY);
+    expect(badOffset.status).toBe(400);
+  });
 });

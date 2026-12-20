@@ -32,6 +32,7 @@ import { logger } from "./logger.js";
 import { withRetry } from "./retry.js";
 import { observeRpcCall } from "./rpc-metrics.js";
 import { withWorkerSpan } from "./tracing.js";
+import { withRpcTimeout } from "./upstream.js";
 
 /** Base transaction fee in stroops */
 const BASE_FEE = "1000";
@@ -157,9 +158,14 @@ async function submitTransaction(
   config: BotConfig,
   signal?: AbortSignal,
 ): Promise<{ hash: string; returnValue: unknown }> {
+  const rpcTimeoutMs = config.rpcTimeoutMs ?? config.upstreamTimeoutMs ?? 15_000;
   assembledTx.sign(keypair);
   const submission = await observeRpcCall("sendTransaction", () =>
-    server.sendTransaction(assembledTx),
+    withRpcTimeout(
+      server.sendTransaction(assembledTx),
+      "sendTransaction",
+      rpcTimeoutMs,
+    ),
   );
 
   if (submission.status === "ERROR") {
@@ -180,7 +186,7 @@ async function submitTransaction(
       throw new Error("Transaction polling aborted");
     }
     const txResult = await observeRpcCall("getTransaction", () =>
-      server.getTransaction(hash),
+      withRpcTimeout(server.getTransaction(hash), "getTransaction", rpcTimeoutMs),
     );
 
     if (txResult.status === rpc.Api.GetTransactionStatus.SUCCESS) {
@@ -212,9 +218,10 @@ async function submitSettleBatch(
 ): Promise<{ txHash: string; poolResults: PoolSettleResult[] }> {
   validateSettlementOutcomes(candidates);
 
+  const rpcTimeoutMs = config.rpcTimeoutMs ?? config.upstreamTimeoutMs ?? 15_000;
   const callerAddress = keypair.publicKey();
   const sourceAccount = await observeRpcCall("getAccount", () =>
-    server.getAccount(callerAddress),
+    withRpcTimeout(server.getAccount(callerAddress), "getAccount", rpcTimeoutMs),
   );
   const contract = new Contract(contractId);
 
@@ -243,7 +250,11 @@ async function submitSettleBatch(
 
   // Simulate to get resource estimate and check for errors
   const simulation = await observeRpcCall("simulateTransaction", () =>
-    server.simulateTransaction(tx),
+    withRpcTimeout(
+      server.simulateTransaction(tx),
+      "simulateTransaction",
+      rpcTimeoutMs,
+    ),
   );
   if (rpc.Api.isSimulationError(simulation)) {
     throw new Error(`Simulation failed: ${simulation.error}`);

@@ -24,6 +24,56 @@ import {
   strictRateLimitMiddleware,
 } from '../middleware/rate-limit.js';
 import { withSpan } from '../middleware/tracing.js';
+import {
+  RPC_TIMEOUT_ERROR_CODE,
+  isRpcTimeoutError,
+  sendRpcTimeoutResponse,
+  withRpcTimeout,
+} from '../lib/rpc-errors.js';
+
+function toEmergencyFailure(error: unknown): {
+  success: false;
+  error: string;
+  errorCode?: typeof RPC_TIMEOUT_ERROR_CODE;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  return isRpcTimeoutError(error)
+    ? { success: false, error: message, errorCode: RPC_TIMEOUT_ERROR_CODE }
+    : { success: false, error: message };
+}
+
+function sendEmergencyFailure(
+  res: any,
+  resultOrError: { error?: string; errorCode?: string; success?: boolean } | unknown,
+  statusCode: number = 500
+): void {
+  if (
+    resultOrError &&
+    typeof resultOrError === 'object' &&
+    (resultOrError as { errorCode?: string }).errorCode === RPC_TIMEOUT_ERROR_CODE
+  ) {
+    const message =
+      (resultOrError as { error?: string }).error || 'Stellar RPC request timed out';
+    sendRpcTimeoutResponse(
+      res,
+      Object.assign(new Error(message), { code: RPC_TIMEOUT_ERROR_CODE })
+    );
+    return;
+  }
+  if (sendRpcTimeoutResponse(res, resultOrError)) {
+    return;
+  }
+  if (resultOrError && typeof resultOrError === 'object' && 'success' in resultOrError) {
+    res.status(statusCode).json(resultOrError);
+    return;
+  }
+  const message =
+    resultOrError instanceof Error ? resultOrError.message : String(resultOrError);
+  res.status(statusCode).json({
+    success: false,
+    error: message,
+  });
+}
 
 /**
  * Validates and checks RPC URL against network allowlist and blocks private IP / metadata addresses (SSRF protection).
@@ -220,7 +270,10 @@ export class EmergencyWithdrawalService {
           throw new Error('Unauthorized: Keypair public key does not match configured contract admin');
         }
 
-        const sourceAccount = await this.rpcServer.getAccount(adminPublicKey);
+        const sourceAccount = await withRpcTimeout(
+          `emergency.${method}.getAccount`,
+          () => this.rpcServer.getAccount(adminPublicKey)
+        );
         const contract = new Contract(this.contractId);
         const tx = new TransactionBuilder(sourceAccount, {
           fee: '1000',
@@ -230,7 +283,10 @@ export class EmergencyWithdrawalService {
           .setTimeout(60)
           .build();
 
-        const simulation: any = await this.rpcServer.simulateTransaction(tx);
+        const simulation: any = await withRpcTimeout(
+          `emergency.${method}.simulateTransaction`,
+          () => this.rpcServer.simulateTransaction(tx)
+        );
         const api: any = (SorobanRpc as any)?.Api;
         const isSimError =
           typeof api?.isSimulationError === 'function'
@@ -256,7 +312,10 @@ export class EmergencyWithdrawalService {
         }
         assembled.sign(adminKeypair);
 
-        const submission: any = await this.rpcServer.sendTransaction(assembled);
+        const submission: any = await withRpcTimeout(
+          `emergency.${method}.sendTransaction`,
+          () => this.rpcServer.sendTransaction(assembled)
+        );
         if (!submission || submission.status === 'ERROR') {
           throw new Error(
             `Transaction submission failed for ${method}: ${JSON.stringify(
@@ -308,10 +367,7 @@ export class EmergencyWithdrawalService {
       ]);
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -322,7 +378,7 @@ export class EmergencyWithdrawalService {
   async activateEmergency(
     adminKeypair: Keypair,
     reason: string
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       if (!reason || reason.trim().length === 0) {
         return { success: false, error: 'Reason is required' };
@@ -336,10 +392,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -349,7 +402,7 @@ export class EmergencyWithdrawalService {
   async deactivateEmergency(
     adminKeypair: Keypair,
     reason: string
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       if (!reason || reason.trim().length === 0) {
         return { success: false, error: 'Reason is required' };
@@ -363,10 +416,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -431,10 +481,7 @@ export class EmergencyWithdrawalService {
           : undefined;
       return { success: true, requestId, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -446,7 +493,7 @@ export class EmergencyWithdrawalService {
   async approveWithdrawal(
     adminKeypair: Keypair,
     requestId: string
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       if (!requestId || requestId.trim().length === 0) {
         return { success: false, error: 'Request ID is required' };
@@ -470,10 +517,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -484,7 +528,7 @@ export class EmergencyWithdrawalService {
   async executeWithdrawal(
     adminKeypair: Keypair,
     requestId: string
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       if (!requestId || requestId.trim().length === 0) {
         return { success: false, error: 'Request ID is required' };
@@ -503,10 +547,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -540,10 +581,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -553,7 +591,7 @@ export class EmergencyWithdrawalService {
   async addAdmin(
     primaryAdminKeypair: Keypair,
     newAdminAddress: string
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       if (!this.isValidAddress(newAdminAddress)) {
         return { success: false, error: 'Invalid admin address' };
@@ -570,10 +608,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -588,7 +623,7 @@ export class EmergencyWithdrawalService {
       requiredSignatures?: number;
       timelockDelaySecs?: number;
     }
-  ): Promise<{ success: boolean; txHash?: string; error?: string }> {
+  ): Promise<{ success: boolean; txHash?: string; error?: string; errorCode?: typeof RPC_TIMEOUT_ERROR_CODE }> {
     try {
       const adminScVal = new Address(adminKeypair.publicKey()).toScVal();
       const maxAmountScVal =
@@ -612,10 +647,7 @@ export class EmergencyWithdrawalService {
       );
       return { success: true, txHash };
     } catch (error: any) {
-      return {
-        success: false,
-        error: error?.message || String(error),
-      };
+      return toEmergencyFailure(error);
     }
   }
 
@@ -903,16 +935,10 @@ export async function handleActivateEmergency(req: any, res: any) {
         message: 'Emergency mode activated successfully',
       });
     } else {
-      res.status(500).json({
-        success: false,
-        error: result.error,
-      });
+      sendEmergencyFailure(res, result, 500);
     }
   } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-    });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -950,13 +976,10 @@ export async function handleDeactivateEmergency(req: any, res: any) {
     if (result.success) {
       res.json(result);
     } else {
-      res.status(500).json(result);
+      sendEmergencyFailure(res, result, 500);
     }
   } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-    });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1001,13 +1024,10 @@ export async function handleRequestWithdrawal(req: any, res: any) {
     if (result.success) {
       res.json(result);
     } else {
-      res.status(500).json(result);
+      sendEmergencyFailure(res, result, 500);
     }
   } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-    });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1049,13 +1069,10 @@ export async function handleApproveWithdrawal(req: any, res: any) {
       const isClientError = result.error?.includes('Invalid request ID') || 
                             result.error?.includes('Request ID is required');
 
-      res.status(isClientError ? 400 : 500).json(result);
+      sendEmergencyFailure(res, result, isClientError ? 400 : 500);
     }
   } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-    });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1096,13 +1113,10 @@ export async function handleExecuteWithdrawal(req: any, res: any) {
       // Client errors (invalid requestId) should return 400, not 500
       const isClientError = result.error?.includes('Invalid request ID') || 
                             result.error?.includes('Request ID is required');
-      res.status(isClientError ? 400 : 500).json(result);
+      sendEmergencyFailure(res, result, isClientError ? 400 : 500);
     }
   } catch (error: any) {
-    res.status(500).json({
-      success: false,
-      error: error.message,
-    });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1229,9 +1243,13 @@ export async function handleCancelWithdrawal(req: any, res: any) {
     const adminKeypair = Keypair.fromSecret(config.adminSecret);
     const service = createEmergencyService(config.rpcUrl, config.contractId);
     const result = await service.cancelWithdrawal(adminKeypair, requestId, reason);
-    res.status(result.success ? 200 : 500).json(result);
+    if (result.success) {
+      res.status(200).json(result);
+    } else {
+      sendEmergencyFailure(res, result, 500);
+    }
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1264,9 +1282,13 @@ export async function handleAddAdmin(req: any, res: any) {
     const adminKeypair = Keypair.fromSecret(config.adminSecret);
     const service = createEmergencyService(config.rpcUrl, config.contractId);
     const result = await service.addAdmin(adminKeypair, newAdminAddress);
-    res.status(result.success ? 200 : 500).json(result);
+    if (result.success) {
+      res.status(200).json(result);
+    } else {
+      sendEmergencyFailure(res, result, 500);
+    }
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 
@@ -1297,9 +1319,13 @@ export async function handleUpdateConfig(req: any, res: any) {
       requiredSignatures,
       timelockDelaySecs,
     });
-    res.status(result.success ? 200 : 500).json(result);
+    if (result.success) {
+      res.status(200).json(result);
+    } else {
+      sendEmergencyFailure(res, result, 500);
+    }
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    sendEmergencyFailure(res, error, 500);
   }
 }
 

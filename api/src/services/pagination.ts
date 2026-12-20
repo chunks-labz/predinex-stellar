@@ -14,6 +14,9 @@
 
 export const DEFAULT_PAGE_LIMIT = 20;
 export const MAX_PAGE_LIMIT = 100;
+export const ADMIN_DEFAULT_PAGE_LIMIT = 20;
+export const ADMIN_MAX_PAGE_LIMIT = 100;
+export const ADMIN_MAX_PAGE_OFFSET = 10_000;
 
 export interface PageParams {
   limit: number;
@@ -177,4 +180,36 @@ export function parsePagePagination(
     ok: true,
     params: { limit: pageSize, offset, page, pageSize },
   };
+}
+
+/**
+ * Bounded pagination parser for admin listing endpoints (#1764).
+ * Reuses `parsePagination`, caps `limit`, rejects excessive offsets, and
+ * optionally rejects mixing `cursor` and `offset`.
+ */
+export function parseAdminPagination(
+  query: Record<string, unknown>,
+  options: {
+    limit?: number;
+    maxLimit?: number;
+    maxOffset?: number;
+    disallowCursorWithOffset?: boolean;
+  } = {}
+): PaginationResult {
+  const defaultLimit = options.limit ?? ADMIN_DEFAULT_PAGE_LIMIT;
+  const maxLimit = options.maxLimit ?? ADMIN_MAX_PAGE_LIMIT;
+  const maxOffset = options.maxOffset ?? ADMIN_MAX_PAGE_OFFSET;
+
+  const base = parsePagination(query, { limit: defaultLimit, maxLimit });
+  if (!base.ok) return base;
+
+  const errors: string[] = [];
+  if (options.disallowCursorWithOffset && query.cursor !== undefined && query.offset !== undefined) {
+    errors.push('offset cannot be combined with cursor');
+  }
+  if (base.params.offset > maxOffset) {
+    errors.push(`offset must be at most ${maxOffset}`);
+  }
+
+  return errors.length > 0 ? { ok: false, errors } : base;
 }

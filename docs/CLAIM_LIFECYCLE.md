@@ -10,7 +10,7 @@
 
 A pool can be resolved but not finalized. A finalized pool can have any mix of claimed and unclaimed winners. "Claimed" is never a pool status.
 
-For the full market state machine (scheduling, freezing, voiding, cancelling), see [`MARKET_LIFECYCLE.md`](./MARKET_LIFECYCLE.md). This page only covers what happens from settlement onwards.
+For the consolidated lifecycle state machine and full transition matrix (scheduling, freezing, settling, disputing, voiding, cancelling, claim sub-states, and disallowed transitions), see [`MARKET_LIFECYCLE.md`](./MARKET_LIFECYCLE.md#3-consolidated-transition-matrix). This page focuses on view discrepancies from settlement through claiming.
 
 ---
 
