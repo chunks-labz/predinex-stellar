@@ -288,6 +288,31 @@ export class ContractClient {
       return { healthy: false, error: String(err) };
     }
   }
+
+  /**
+   * Return the per-user position cap (stake cap) for a pool in stroops.
+   *
+   * Returns 0n when the pool has no cap configured.  Wraps the on-chain
+   * `get_pool_position_cap` view function. (#1890)
+   */
+  async getPoolPositionCap(poolId: number): Promise<bigint> {
+    try {
+      const result = await simulateContractCall(
+        this.server,
+        this.networkPassphrase,
+        this.contractId,
+        this.sourcePublicKey,
+        "get_pool_position_cap",
+        [nativeToScVal(poolId, { type: "u32" })],
+        this.config,
+      );
+      if (typeof result === "bigint") return result;
+      if (typeof result === "number") return BigInt(result);
+      return 0n;
+    } catch {
+      return 0n;
+    }
+  }
 }
 
 /**

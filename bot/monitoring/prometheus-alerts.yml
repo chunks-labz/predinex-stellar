@@ -1,0 +1,133 @@
+groups:
+  # ── Stake-cap utilisation alerts ────────────────────────────────────────────
+  #
+  # These alerts fire when any capped pool approaches or reaches its per-user
+  # position cap.  Thresholds are intentionally conservative; adjust the
+  # `0.9` / `1.0` literals and the `for:` durations to match your deployment.
+  #
+  # Metric sources
+  # ──────────────
+  # predinex_pool_cap_utilisation_ratio{pool_id="N"}   — latest cap fill ratio
+  # predinex_pool_cap_blocked_attempts_total{pool_id="N"} — cumulative rejections
+  # predinex_pool_cap_total_staked{pool_id="N"}         — raw staked stroops
+  # predinex_pool_cap_limit{pool_id="N"}                — configured cap (stroops)
+  #
+  # Threshold tuning
+  # ────────────────
+  # NEAR_CAP_THRESHOLD (default 0.9): change to 0.8 for earlier warning on
+  #   high-velocity pools.
+  # FULL_CAP_THRESHOLD (default 1.0): always fires when utilisation reaches 1.
+  # Increase `for:` to suppress transient spikes from large individual bets.
+
+  - name: predinex-stake-cap
+    interval: 60s
+    rules:
+      # Pool is ≥ 90% full (near-cap warning)
+      - alert: PredinexPoolNearStakeCap
+        expr: predinex_pool_cap_utilisation_ratio >= 0.9
+        for: 5m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Pool {{ $labels.pool_id }} is near its stake cap ({{ $value | humanizePercentage }})"
+          description: >
+            Pool {{ $labels.pool_id }} has used at least 90% of its configured
+            per-user stake cap for 5 minutes.  Remaining capacity is low;
+            consider raising the cap or accepting that new participants will be
+            blocked.  Staked: {{ with printf "predinex_pool_cap_total_staked{pool_id=\"%s\"}" $labels.pool_id | query }}{{ . | first | value }}{{ end }} stroops.
+            Cap: {{ with printf "predinex_pool_cap_limit{pool_id=\"%s\"}" $labels.pool_id | query }}{{ . | first | value }}{{ end }} stroops.
+            Response: review pool {{ $labels.pool_id }} in the admin console and
+            decide whether to increase the cap via set_pool_position_cap.
+
+      # Pool is exactly at 100% (full-cap alert)
+      - alert: PredinexPoolAtStakeCap
+        expr: predinex_pool_cap_utilisation_ratio >= 1.0
+        for: 1m
+        labels:
+          severity: sev1
+        annotations:
+          summary: "Pool {{ $labels.pool_id }} has reached its stake cap (100%)"
+          description: >
+            Pool {{ $labels.pool_id }} is at full capacity.  New bets are being
+            rejected with ExposureLimitExceeded.  Staked:
+            {{ with printf "predinex_pool_cap_total_staked{pool_id=\"%s\"}" $labels.pool_id | query }}{{ . | first | value }}{{ end }} stroops.
+            Cap: {{ with printf "predinex_pool_cap_limit{pool_id=\"%s\"}" $labels.pool_id | query }}{{ . | first | value }}{{ end }} stroops.
+            Response: raise the cap with set_pool_position_cap if the market
+            should remain open, or accept the current state if the cap is
+            intentional.
+
+      # Sudden spike in blocked attempts (rate > 5 per minute)
+      - alert: PredinexPoolCapBlockedSpike
+        expr: rate(predinex_pool_cap_blocked_attempts_total[5m]) > 0.083
+        for: 2m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "High rate of cap-blocked bets on pool {{ $labels.pool_id }}"
+          description: >
+            Pool {{ $labels.pool_id }} is rejecting more than ~5 bets per minute
+            due to the stake cap.  This may indicate user confusion or a cap that
+            is set too low.
+            Response: check the pool's cap with get_pool_position_cap and
+            review recent bets to decide whether to increase or document the cap.
+
+  - name: predinex-rpc-slo
+    interval: 30s
+    rules:
+      - alert: PredinexBotMetricsMissing
+        expr: up{job="predinex-settlement-bot"} == 0
+        for: 5m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex settlement bot metrics endpoint is unavailable"
+          description: "Prometheus has not scraped the bot's /metrics endpoint successfully for 5 minutes."
+
+      - alert: PredinexRpcLatencyHigh
+        expr: histogram_quantile(0.95, sum by (le) (rate(predinex_rpc_request_duration_seconds_bucket[5m]))) > 2
+        for: 10m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex Soroban RPC p95 latency is above 2 seconds"
+          description: "The 5-minute p95 latency across measured bot RPC requests has exceeded 2 seconds for 10 minutes."
+
+      # 99.5% successful RPC requests over 30 days => 0.5% error budget.
+      # A 14.4x burn spends about 2% of that budget in one hour.
+      - alert: PredinexRpcErrorBudgetBurnFast
+        expr: |
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[5m]))
+            / sum(rate(predinex_rpc_requests_total[5m])) > (14.4 * 0.005)
+          )
+          and
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[1h]))
+            / sum(rate(predinex_rpc_requests_total[1h])) > (14.4 * 0.005)
+          )
+        for: 2m
+        labels:
+          severity: sev1
+        annotations:
+          summary: "Predinex RPC SLO is burning error budget rapidly"
+          description: "RPC failure ratio exceeded the 14.4x burn threshold in both 5-minute and 1-hour windows."
+
+      # A 6x burn sustained over 30 minutes and 6 hours spends about 5% of
+      # the monthly error budget in six hours.
+      - alert: PredinexRpcErrorBudgetBurnSlow
+        expr: |
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[30m]))
+            / sum(rate(predinex_rpc_requests_total[30m])) > (6 * 0.005)
+          )
+          and
+          (
+            sum(rate(predinex_rpc_requests_total{outcome="error"}[6h]))
+            / sum(rate(predinex_rpc_requests_total[6h])) > (6 * 0.005)
+          )
+        for: 10m
+        labels:
+          severity: sev2
+        annotations:
+          summary: "Predinex RPC SLO is steadily burning error budget"
+          description: "RPC failure ratio exceeded the 6x burn threshold in both 30-minute and 6-hour windows."

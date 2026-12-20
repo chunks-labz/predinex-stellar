@@ -50,6 +50,7 @@ import { injectWorkerTraceHeaders, withWorkerSpan } from "./tracing.js";
 import { notify } from "./webhook.js";
 import { fetchOracleWithRetry } from "./oracle-client.js";
 import { getUpstreamTimeoutMetrics } from "./upstream-metrics.js";
+import { recordCapUtilisation } from "./cap-metrics.js";
 
 // ─── Oracle hook ─────────────────────────────────────────────────────────────
 
@@ -384,6 +385,34 @@ export class Poller {
         poolsExpiredUnsettled,
         cycle: this.cycleCount,
       });
+
+      // ── Stake-cap utilisation recording (#1890) ──────────────────────────
+      // Record utilisation for every scanned pool that has a stake cap set so
+      // the /metrics endpoint can expose cap fill ratios to Prometheus.  Also
+      // emit structured log lines for near-cap (≥90%) and full-cap (100%)
+      // conditions so ops teams can grep or alert on them directly.
+      for (const { poolId, pool } of expired) {
+        const capStroops = await this.client.getPoolPositionCap(poolId).catch(() => 0n);
+        if (capStroops <= 0n) continue;
+        const totalStaked = (pool.total_a ?? 0n) + (pool.total_b ?? 0n);
+        recordCapUtilisation({ poolId, cap: capStroops, totalStaked });
+        const utilisationPct = Number(totalStaked) / Number(capStroops);
+        if (utilisationPct >= 1.0) {
+          logger.warn("stake_cap_full", {
+            poolId,
+            cap: capStroops.toString(),
+            totalStaked: totalStaked.toString(),
+            utilisationPct: utilisationPct.toFixed(4),
+          });
+        } else if (utilisationPct >= 0.9) {
+          logger.warn("stake_cap_near", {
+            poolId,
+            cap: capStroops.toString(),
+            totalStaked: totalStaked.toString(),
+            utilisationPct: utilisationPct.toFixed(4),
+          });
+        }
+      }
 
       if (poolsExpiredUnsettled === 0) {
         logger.info("No expired unsettled pools found");
