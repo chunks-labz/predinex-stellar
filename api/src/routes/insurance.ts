@@ -101,9 +101,15 @@ export class InsuranceRouteHandler {
         timestamp: Date.now(),
       };
     } catch (err: any) {
+      const message = err?.message ?? 'Purchase failed';
+      const code =
+        message === 'Stake amount exceeds remaining pool capacity' ? 'STAKE_CAP_EXCEEDED' :
+        message === 'Pool cover capacity exceeded' ? 'POOL_CAPACITY_EXCEEDED' :
+        message === 'Insurance pool is paused' ? 'POOL_PAUSED' :
+        'PURCHASE_FAILED';
       return {
         success: false,
-        error: { code: 'PURCHASE_FAILED', message: err.message },
+        error: { code, message },
         timestamp: Date.now(),
       };
     }

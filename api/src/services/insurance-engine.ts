@@ -23,7 +23,7 @@ export class InsuranceEngine {
 
   constructor() {
     // Seed initial pools
-    this.createPool({
+    this.createPool(this.withDerivedCapacity({
       poolId: 1,
       underwritingAsset: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
       totalStaked: '1000000000000', // 100,000 XLM
@@ -31,24 +31,40 @@ export class InsuranceEngine {
       activeCoverAmount: '200000000000', // 20,000 XLM
       availableReserves: '1000000000000',
       maxCapacity: '5000000000000', // 500,000 XLM
+      maxStake: '5000000000000',
+      remainingCapacity: null,
       minSolvencyRatioBps: 15000, // 150%
       basePremiumRateBps: 200, // 2%
       utilizationMultiplierBps: 500,
       isPaused: false,
-    });
+    }));
+  }
+
+  private withDerivedCapacity(pool: InsurancePoolDto): InsurancePoolDto {
+    const maxStake = pool.maxStake;
+    const capped = maxStake !== null && maxStake !== undefined && BigInt(maxStake) > 0n;
+    const remaining = capped
+      ? (() => {
+          const rem = BigInt(maxStake as string) - BigInt(pool.totalStaked);
+          return (rem > 0n ? rem : 0n).toString();
+        })()
+      : null;
+    return { ...pool, maxStake: capped ? String(maxStake) : null, remainingCapacity: remaining };
   }
 
   public createPool(pool: InsurancePoolDto): InsurancePoolDto {
-    this.pools.set(pool.poolId, pool);
-    return pool;
+    const normalized = this.withDerivedCapacity(pool);
+    this.pools.set(pool.poolId, normalized);
+    return normalized;
   }
 
   public getPool(poolId: number): InsurancePoolDto | undefined {
-    return this.pools.get(poolId);
+    const pool = this.pools.get(poolId);
+    return pool ? this.withDerivedCapacity(pool) : undefined;
   }
 
   public listPools(): InsurancePoolDto[] {
-    return Array.from(this.pools.values());
+    return Array.from(this.pools.values()).map((p) => this.withDerivedCapacity(p));
   }
 
   public generateQuote(request: InsuranceQuoteRequest, now: number = Date.now()): InsuranceQuoteResponse {
@@ -103,9 +119,21 @@ export class InsuranceEngine {
       throw new Error('Pool cover capacity exceeded');
     }
 
+    const maxStake = pool.maxStake !== null && pool.maxStake !== undefined && BigInt(pool.maxStake) > 0n
+      ? BigInt(pool.maxStake)
+      : null;
+    if (maxStake !== null) {
+      const remaining = maxStake - BigInt(pool.totalStaked);
+      const stakeAmount = BigInt(quote.premiumAmount);
+      if (stakeAmount > remaining) {
+        throw new Error('Stake amount exceeds remaining pool capacity');
+      }
+    }
+
     pool.activeCoverAmount = newActiveCover.toString();
     pool.availableReserves = (BigInt(pool.availableReserves) + BigInt(quote.premiumAmount)).toString();
     pool.totalStaked = (BigInt(pool.totalStaked) + BigInt(quote.premiumAmount)).toString();
+    this.pools.set(pool.poolId, this.withDerivedCapacity(pool));
 
     const policyId = this.nextPolicyId++;
     const policy: InsurancePolicyDto = {
@@ -182,6 +210,7 @@ export class InsuranceEngine {
       pool.availableReserves = (availableBig - finalPayout).toString();
       pool.totalStaked = (BigInt(pool.totalStaked) - finalPayout).toString();
       pool.activeCoverAmount = (BigInt(pool.activeCoverAmount) - BigInt(policy.coverAmount)).toString();
+      this.pools.set(pool.poolId, this.withDerivedCapacity(pool));
 
       policy.isClaimed = true;
       policy.isActive = false;
