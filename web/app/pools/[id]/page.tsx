@@ -16,6 +16,7 @@ import { formatPayout, formatTokenUnits, stroopsToUnits } from "../../lib/format
 import OddsChart from '@/components/OddsChart';
 import ClaimWinningsButton from "../../../components/ClaimWinningsButton";
 import PoolExportButton from "../../../components/PoolExportButton";
+import StakeForm from "../../components/StakeForm";
 import { AlertCircle, RefreshCw, Users, TrendingUp, Clock, Wallet, ExternalLink, Printer } from "lucide-react";
 import { TruncatedAddress } from "../../../components/TruncatedAddress";
 import { sanitizeDisplayText } from '@/lib/sanitize';
@@ -381,6 +382,18 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                             )}
                         </div>
                     )}
+
+                    {/* Stake capacity / stake form (issue #1885) */}
+                    <div className="mb-8 p-4 bg-muted/20 border border-border rounded-xl">
+                        <h3 className="text-lg font-semibold mb-3">Stake</h3>
+                        <StakeForm
+                            poolId={poolId}
+                            totalStaked={totalVolume}
+                            maxStake={pool.maxStake}
+                            remainingCapacity={pool.remainingStakeCapacity}
+                            disabled={pool.settled || pool.status === 'frozen' || pool.status === 'expired'}
+                        />
+                    </div>
 
                     {/* User bet position */}
                     {userHasPosition && (

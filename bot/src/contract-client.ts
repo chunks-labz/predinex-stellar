@@ -325,7 +325,7 @@ export class ContractClient {
    * Return the per-user position cap (stake cap) for a pool in stroops.
    *
    * Returns 0n when the pool has no cap configured.  Wraps the on-chain
-   * `get_pool_position_cap` view function. (#1891)
+   * `get_pool_position_cap` view function. (#1890)
    */
   async getPoolPositionCap(poolId: number): Promise<bigint> {
     try {

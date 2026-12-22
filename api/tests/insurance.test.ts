@@ -110,3 +110,90 @@ describe('Insurance Marketplace & Underwriting Service Tests', () => {
     expect(() => engine.processClaimPayout(999, true, 'GA')).toThrow();
   });
 });
+
+describe('Stake-cap fields and over-cap mapping (#1884/#1887)', () => {
+  let engine: InsuranceEngine;
+  let handler: InsuranceRouteHandler;
+
+  beforeEach(() => {
+    engine = new InsuranceEngine();
+    handler = new InsuranceRouteHandler(engine);
+  });
+
+  it('pool list/detail responses include stake cap and remaining capacity', () => {
+    const res = handler.handleListPools();
+    expect(res.success).toBe(true);
+    const pool = res.data?.[0] as any;
+    expect(pool.maxStake).toBe('5000000000000');
+    expect(pool.totalStaked).toBe('1000000000000');
+    expect(pool.remainingCapacity).toBe('4000000000000');
+  });
+
+  it('remaining capacity updates after indexed stake changes (purchase)', () => {
+    const before = engine.getPool(1) as any;
+    expect(before.remainingCapacity).toBe('4000000000000');
+
+    handler.handlePurchase({
+      poolId: 1,
+      holderAddress: 'GBBWT7WPYVAB2S5CL3YIC7K4HWTARGK2CCJ7T3C3HRKBAFT5P6KP5KK7',
+      coverAmount: '5000000',
+      durationSeconds: 86400 * 30,
+      riskTier: 'Safe',
+    });
+
+    const after = engine.getPool(1) as any;
+    expect(BigInt(after.totalStaked)).toBeGreaterThan(BigInt(before.totalStaked));
+    expect(BigInt(after.remainingCapacity)).toBeLessThan(BigInt(before.remainingCapacity));
+  });
+
+  it('no-cap pools serialize maxStake/remainingCapacity as null', () => {
+    engine.createPool({
+      poolId: 2,
+      underwritingAsset: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      totalStaked: '10',
+      totalShares: '10',
+      activeCoverAmount: '0',
+      availableReserves: '10',
+      maxCapacity: '9999999999999',
+      maxStake: null,
+      remainingCapacity: null,
+      minSolvencyRatioBps: 15000,
+      basePremiumRateBps: 200,
+      utilizationMultiplierBps: 500,
+      isPaused: false,
+    } as any);
+    const pool = engine.getPool(2) as any;
+    expect(pool.maxStake).toBeNull();
+    expect(pool.remainingCapacity).toBeNull();
+  });
+
+  it('maps over-cap stake attempts to STAKE_CAP_EXCEEDED', () => {
+    engine.createPool({
+      poolId: 3,
+      underwritingAsset: 'CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC',
+      totalStaked: '100',
+      totalShares: '100',
+      activeCoverAmount: '0',
+      availableReserves: '100',
+      maxCapacity: '9999999999999',
+      maxStake: '100',
+      remainingCapacity: null,
+      minSolvencyRatioBps: 15000,
+      basePremiumRateBps: 200,
+      utilizationMultiplierBps: 500,
+      isPaused: false,
+    } as any);
+
+    const res = handler.handlePurchase({
+      poolId: 3,
+      holderAddress: 'GBBWT7WPYVAB2S5CL3YIC7K4HWTARGK2CCJ7T3C3HRKBAFT5P6KP5KK7',
+      coverAmount: '5000000',
+      durationSeconds: 86400 * 30,
+      riskTier: 'Safe',
+    });
+
+    expect(res.success).toBe(false);
+    expect(res.error?.code).toBe('STAKE_CAP_EXCEEDED');
+    expect(String(res.error?.message)).toMatch(/remaining pool capacity/i);
+  });
+});
