@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
 import Navbar from '@/components/Navbar';
 import AdminGuard from '@/components/AdminGuard';
 import { useWallet } from '@/components/WalletAdapterProvider';
-import { useToast } from '@/app/providers/ToastProvider';
+import { useToast } from '@/providers/ToastProvider';
 import { predinexReadApi } from '@/app/lib/adapters/predinex-read-api';
 import { Loader2, AlertTriangle, Search, Ban, UserCheck, History, PlusCircle, Check, X } from 'lucide-react';
 import RouteErrorBoundary from '@/components/RouteErrorBoundary';
+import { validateWalletAddress } from '@/app/lib/validators';
 
 interface BannedCreator {
   address: string;
@@ -38,6 +39,7 @@ export default function AdminBans() {
 
   // Form states
   const [newAddress, setNewAddress] = useState('');
+  const [addressError, setAddressError] = useState<string | null>(null);
   const [newReason, setNewReason] = useState('');
 
   // Confirmation Modals
@@ -135,25 +137,32 @@ export default function AdminBans() {
     localStorage.setItem('predinex:bans-audit-log', JSON.stringify(updatedLog));
   };
 
+  const validateCreatorAddressInput = (value: string): string | null => {
+    const trimmed = value.trim();
+    const validation = validateWalletAddress(trimmed);
+    if (!validation.valid) {
+      return validation.error ?? 'Invalid Stellar wallet address format';
+    }
+    if (bannedCreators.some(c => c.address.toUpperCase() === trimmed.toUpperCase())) {
+      return 'Creator is already banned';
+    }
+    return null;
+  };
+
   // Actions
   const handleBanSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newAddress.trim()) {
-      showToast('Creator address is required', 'error');
-      return;
-    }
-    // Stellar address check pattern
-    if (!/^G[A-D2-7][A-Z2-7]{54}$/.test(newAddress.trim())) {
-      showToast('Invalid Stellar public address format', 'error');
-      return;
-    }
-    if (bannedCreators.some(c => c.address.toUpperCase() === newAddress.trim().toUpperCase())) {
-      showToast('Creator is already banned', 'error');
+    const trimmed = newAddress.trim();
+    const error = validateCreatorAddressInput(trimmed);
+    if (error) {
+      setAddressError(error);
+      showToast(error, 'error');
       return;
     }
 
+    setAddressError(null);
     setConfirmBan({
-      address: newAddress.trim(),
+      address: trimmed,
       reason: newReason.trim() || 'No reason provided',
     });
   };
@@ -184,6 +193,7 @@ export default function AdminBans() {
 
     // Reset inputs
     setNewAddress('');
+    setAddressError(null);
     setNewReason('');
     setConfirmBan(null);
   };
@@ -361,19 +371,40 @@ export default function AdminBans() {
                     <h2 className="text-xl font-bold flex items-center gap-2 mb-6">
                       <PlusCircle className="w-5 h-5 text-primary" /> Ban Creator Address
                     </h2>
-                    <form onSubmit={handleBanSubmit} className="space-y-4">
+                    <form onSubmit={handleBanSubmit} noValidate className="space-y-4">
                       <div>
-                        <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">
+                        <label htmlFor="ban-creator-address" className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">
                           Stellar Public Key (Address)
                         </label>
                         <input
+                          id="ban-creator-address"
                           type="text"
                           placeholder="e.g. GB2C...F5G6"
                           value={newAddress}
-                          onChange={(e) => setNewAddress(e.target.value)}
-                          className="w-full bg-background border border-border/50 rounded-lg px-4 py-2 text-sm focus:border-primary focus:outline-none transition font-mono"
+                          onChange={(e) => {
+                            const nextValue = e.target.value;
+                            setNewAddress(nextValue);
+                            if (addressError) {
+                              setAddressError(validateCreatorAddressInput(nextValue));
+                            }
+                          }}
+                          onBlur={() => {
+                            if (newAddress.trim().length > 0) {
+                              setAddressError(validateCreatorAddressInput(newAddress));
+                            }
+                          }}
+                          aria-invalid={Boolean(addressError)}
+                          aria-describedby={addressError ? 'ban-address-error' : undefined}
+                          className={`w-full bg-background border rounded-lg px-4 py-2 text-sm focus:border-primary focus:outline-none transition font-mono ${
+                            addressError ? 'border-red-500' : 'border-border/50'
+                          }`}
                           required
                         />
+                        {addressError && (
+                          <p id="ban-address-error" role="alert" className="mt-1 text-xs text-red-400">
+                            {addressError}
+                          </p>
+                        )}
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-muted-foreground uppercase mb-1.5">

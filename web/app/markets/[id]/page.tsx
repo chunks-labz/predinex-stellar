@@ -23,6 +23,7 @@ import { use } from "react";
 import ShareButton from "../../../components/ShareButton";
 import { TruncatedAddress } from "../../../components/TruncatedAddress";
 import { usePoolFavorites } from "../../lib/hooks/usePoolFavorites";
+import { sanitizeDisplayText } from '@/lib/sanitize';
 import { useTransactionToast } from '@/lib/hooks/useTransactionToast';
 import { parsePoolId } from '@/app/lib/market-types';
 import DepthChart from '@/components/DepthChart';
@@ -37,6 +38,7 @@ import {
 import { useI18n } from "../../lib/i18n";
 import Tooltip from "../../../components/ui/Tooltip";
 import { readMarketDetail, writeMarketDetail } from "../../lib/market-detail-cache";
+import { readPoolCache } from "../../lib/market-list-cache";
 import { classifyConnectivityIssue, getConnectivityMessage } from "../../lib/network-errors";
 import { DEFAULT_MARKETS_HREF, getLastMarketsHref } from "../../lib/market-nav";
 
@@ -414,19 +416,21 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                                 text={`Check out this prediction market: ${pool.title}`}
                             />
                             <span className={`px-3 py-1 rounded-full text-xs font-medium ${
-                                pool.settled ? 'bg-zinc-800 text-zinc-400'
+                                pool.status === 'deprecated' ? 'bg-amber-500/10 text-amber-500'
+                                    : pool.settled ? 'bg-zinc-800 text-zinc-400'
                                     : pool.status === 'expired' ? 'bg-yellow-500/10 text-yellow-500'
                                     : pool.status === 'frozen' ? 'bg-blue-500/10 text-blue-500'
                                     : pool.status === 'disputed' ? 'bg-orange-500/10 text-orange-500'
                                     : 'bg-green-500/10 text-green-500'
                             }`}>
-                                {pool.settled ? 'Settled'
+                                {pool.status === 'deprecated' ? 'Deprecated'
+                                    : pool.settled ? 'Settled'
                                     : pool.status === 'expired' ? 'Expired'
                                     : pool.status === 'frozen' ? 'Frozen'
                                     : pool.status === 'disputed' ? 'Disputed'
                                     : 'Active'}
                             </span>
-                            {(pool.settled || pool.status === 'disputed') && (
+                            {(pool.settled || pool.status === 'disputed') && pool.status !== 'deprecated' && (
                                 <SettlementStatusBadge
                                     status={pool.status === 'disputed' ? 'disputed' : 'settled'}
                                     payoutStatus={pool.settlementStatus}
@@ -436,17 +440,41 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                     </div>
 
                     <h1 className="text-2xl sm:text-3xl font-bold mb-3 break-words">{pool.title}</h1>
-                    <p className="text-muted-foreground mb-2">{pool.description}</p>
+                    <p className="text-muted-foreground mb-2">{sanitizeDisplayText(pool.description)}</p>
                     <p className="text-sm text-muted-foreground mb-8" data-testid="resolution-info">
-                        {pool.settled
+                        {pool.status === 'deprecated'
+                            ? 'This market has been deprecated. No outcome was decided and betting is closed.'
+                            : pool.settled
                             ? `Resolved: ${pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB} won.`
                             : pool.status === 'disputed'
-                                ? 'Resolution is under dispute and not final yet.'
+                                ? 'Resolution is under dispute and not final yet. Claims and normal resolution actions are paused until review completes.'
                                 : `Resolves to ${pool.outcomeA} or ${pool.outcomeB} after the market closes (${formatMarketDeadline(pool.expiry)}).`}
                     </p>
 
+                    {pool.status === 'disputed' && (
+                        <div
+                            className="mb-6 rounded-xl border border-orange-500/30 bg-orange-500/10 p-4"
+                            role="alert"
+                            aria-label="Pool disputed"
+                            data-testid="disputed-banner"
+                        >
+                            <div className="flex items-start gap-3">
+                                <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-orange-400" aria-hidden="true" />
+                                <div>
+                                    <p className="font-semibold text-orange-300">This market is under dispute</p>
+                                    <p className="mt-1 text-sm text-orange-200/90">
+                                        Betting and claim actions are paused while the dispute is reviewed.
+                                        {disputeEvents.length > 0 && disputeEvents[disputeEvents.length - 1]?.timestamp
+                                            ? ` Last dispute update: ${new Date(disputeEvents[disputeEvents.length - 1].timestamp * 1000).toLocaleString()}.`
+                                            : ''}
+                                    </p>
+                                </div>
+                            </div>
+                        </div>
+                    )}
+
                     {/* Resolution outcome banner — issue 1629 */}
-                    {pool.settled && pool.winningOutcome !== undefined && pool.winningOutcome !== null && (
+                    {pool.status !== 'deprecated' && pool.settled && pool.winningOutcome !== undefined && pool.winningOutcome !== null && (
                         <div
                             className="flex items-center gap-3 px-4 py-3 mb-6 bg-green-500/10 border border-green-500/20 rounded-xl"
                             role="status"
@@ -548,12 +576,12 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                                 <span className="text-sm text-muted-foreground">Total Staked</span>
                                 <span className="font-bold">{formatPayout(stroopsToUnits(userBet.amountA + userBet.amountB))}</span>
                             </div>
-                            {pool.settled && userHasWinnings && (
+                            {pool.status !== 'deprecated' && pool.settled && userHasWinnings && (
                                 <div className="mt-2 text-sm text-green-400">
                                     Winner: {pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB}
                                 </div>
                             )}
-                            {pool.settled && hasClaimedWinnings && (
+                            {pool.status !== 'deprecated' && pool.settled && hasClaimedWinnings && (
                                 <div className="mt-2 text-sm text-primary" role="status">
                                     Winnings already claimed for this market.
                                 </div>
@@ -562,7 +590,13 @@ export default function PoolDetails({ params }: { params: Promise<{ id: string }
                     )}
 
                     {/* Betting UI / Settled Summary */}
-                    {pool.settled ? (
+                    {pool.status === 'deprecated' ? (
+                        <div role="status" className="mt-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+                            <p className="text-sm text-amber-400">
+                                This market is deprecated. Betting is closed and no outcome will be decided.
+                            </p>
+                        </div>
+                    ) : pool.settled ? (
                         <div className="mt-6">
                             <SettledPoolSummary pool={pool} />
                             {/* Issue #1601: Show settlement status and claimable amount */}

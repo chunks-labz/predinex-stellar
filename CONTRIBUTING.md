@@ -294,7 +294,7 @@ For deeper context on the project architecture, see:
 
 ## 9. Automated Dependency Updates (Dependabot)
 
-Dependabot is configured in [`.github/dependabot.yml`](./.github/dependabot.yml) and opens pull requests weekly for both package ecosystems:
+See the [Dependency Update Cadence](./docs/DEPENDENCY_UPDATE_CADENCE.md) for a summary of when dependencies are reviewed and updated. Dependabot is configured in [`.github/dependabot.yml`](./.github/dependabot.yml) and opens pull requests weekly for both package ecosystems:
 
 | Ecosystem | Directory | Label |
 |-----------|-----------|-------|

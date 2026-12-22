@@ -43,6 +43,11 @@ through API handlers, queued/background work, and each settlement step.
    log emitted during that cycle inherits the correlation ID.
 4. **Downstream calls**: Use `injectTraceHeaders()` / `injectWorkerTraceHeaders()`
    when calling other services so correlation propagates end-to-end.
+5. **Indexer jobs**: `api/src/services/position-indexer.ts` reuses an active
+   request/job context or generates one when invoked independently. A batch
+   shares its ID across event processing and the batch summary; reorg work is
+   correlated the same way. Events log success or failure as JSON with their
+   stable event ID and ledger sequence.
 
 ## Error responses
 
@@ -70,6 +75,21 @@ Route 404s use the same shape with `"code": "NOT_FOUND"` and include
 - **Bot**: `LOG_LEVEL` (`debug|info|warn|error`, default `info`) via
   `bot/src/logger.ts` (configured through `bot/src/config.ts`).
 - Tracing remains opt-in via `OTEL_TRACING_ENABLED` for both services.
+
+## Retention and alerting
+
+The settlement bot's Docker Compose configuration uses the `json-file` driver
+with 20 MB files and five files maximum, bounding the local log buffer to
+approximately 100 MB per container. Docker removes the oldest rotated file when
+the limit is reached. This is a size-based local buffer, not a time guarantee.
+Production log aggregation must retain application logs for 30 days and apply
+that retention at the provider or collector.
+
+Settlement failures emit the structured `settlement_job_failed` error event,
+including the failed pool IDs and errors. Configure the log provider to alert
+on this event. When `WEBHOOK_URL` is configured, the bot also sends the existing
+`settlement_cycle` notification with each failed attempt in its payload; see
+the [bot deployment guide](../bot/DEPLOYMENT.md#failed-settlement-alerting).
 
 ## Testing guidance
 

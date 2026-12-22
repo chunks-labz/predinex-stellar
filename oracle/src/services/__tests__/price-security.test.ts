@@ -172,4 +172,69 @@ describe('PriceValidator', () => {
     expect(result.valid).toBe(false);
     expect(result.reasons).toContain('rate delta exceeds manipulation threshold');
   });
+
+  it('rejects non-finite, non-positive, backward, and future timestamps (#1766)', () => {
+    const validator = new PriceValidator({ maxStaleSecs: 300, maxFutureSkewSecs: 0 });
+    const prev = { asset: 'XLM', rateBps: 500, utilizationBps: 4_000, timestamp: 1_000 };
+
+    const nanTs = validator.validateRateUpdate(
+      prev,
+      { asset: 'XLM', rateBps: 500, utilizationBps: 4_000, timestamp: Number.NaN },
+      1_050
+    );
+    expect(nanTs.valid).toBe(false);
+    expect(nanTs.reasons).toContain('invalid price feed timestamp');
+
+    const backwards = validator.validateRateUpdate(
+      prev,
+      { asset: 'XLM', rateBps: 500, utilizationBps: 4_000, timestamp: 950 },
+      1_050
+    );
+    expect(backwards.valid).toBe(false);
+    expect(backwards.reasons).toContain('rate timestamp moved backwards');
+
+    const future = validator.validateRateUpdate(
+      prev,
+      { asset: 'XLM', rateBps: 500, utilizationBps: 4_000, timestamp: 1_200 },
+      1_050
+    );
+    expect(future.valid).toBe(false);
+    expect(future.reasons).toContain('rate observation timestamp is in the future');
+  });
+});
+
+describe('PriceAggregator timestamp validation (#1766)', () => {
+  it('rejects non-finite, non-positive, stale, and future-dated feed timestamps', () => {
+    const aggregator = new PriceAggregator({
+      minWindowSecs: 300,
+      maxSampleAgeSecs: 900,
+      maxFutureSkewSecs: 30,
+    });
+
+    for (const badTs of [Number.NaN, Number.POSITIVE_INFINITY, 0, -50]) {
+      expect(() =>
+        aggregator.addSample({ pair: PAIR, price: 1, liquidity: 100, timestamp: badTs, source: 'a' })
+      ).toThrowError(expect.objectContaining({ code: 'invalid_timestamp' }));
+    }
+
+    expect(() =>
+      aggregator.addSample(
+        { pair: PAIR, price: 1, liquidity: 100, timestamp: 2_050, source: 'a' },
+        2_000
+      )
+    ).toThrowError(expect.objectContaining({ code: 'future_timestamp' }));
+
+    expect(() =>
+      aggregator.addSample(
+        { pair: PAIR, price: 1, liquidity: 100, timestamp: 1_000, source: 'a' },
+        2_000
+      )
+    ).toThrowError(expect.objectContaining({ code: 'stale_sample' }));
+
+    // A future timestamp injected without `now` must not silently anchor calculateTwap(pair, now)
+    aggregator.addSample({ pair: PAIR, price: 1, liquidity: 100, timestamp: 5_000, source: 'a' });
+    expect(() => aggregator.calculateTwap(PAIR, 1_500)).toThrowError(
+      expect.objectContaining({ code: 'future_timestamp' })
+    );
+  });
 });

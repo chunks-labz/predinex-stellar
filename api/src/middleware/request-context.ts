@@ -19,7 +19,7 @@ export const REQUEST_ID_HEADER = 'X-Request-ID';
 
 /** Returns the correlation ID for the current request, even after headers are sent. */
 export function getRequestCorrelationId(res?: Response): string | undefined {
-  const header = res?.getHeader(CORRELATION_ID_HEADER);
+  const header = typeof res?.getHeader === 'function' ? res.getHeader(CORRELATION_ID_HEADER) : undefined;
   if (typeof header === 'string' && header.length > 0) return header;
   return getCorrelationContext()?.correlationId;
 }

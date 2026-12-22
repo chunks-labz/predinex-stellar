@@ -37,6 +37,7 @@ const statusOptions: Array<{ value: MarketStatusFilter; label: string }> = [
   { value: 'disputed', label: 'Disputed' },
   { value: 'frozen', label: 'Frozen' },
   { value: 'expired', label: 'Expired' },
+  { value: 'deprecated', label: 'Deprecated' },
 ];
 
 const timeRangeOptions: Array<{ value: TimeRangeFilter; label: string }> = [

@@ -8,6 +8,7 @@
 
 import type { ActivityItem } from './market-types';
 import { TOKEN_CONFIG } from './config';
+import { neutralizeCsvFormula, sanitizeDisplayText } from '@/lib/sanitize';
 
 export type ExportFormat = 'csv' | 'json';
 
@@ -116,7 +117,7 @@ const CSV_COLUMNS: { key: keyof ActivityExportRecord; header: string }[] = [
 /** Escapes a single CSV field per RFC 4180 (quote when needed, double quotes). */
 function escapeCsvField(value: string | number | null): string {
   if (value === null) return '';
-  const str = String(value);
+  const str = typeof value === 'string' ? neutralizeCsvFormula(value) : String(value);
   if (/[",\n\r]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
@@ -188,8 +189,8 @@ export function poolToExportRecord(pool: PoolLike, poolId?: number): PoolExportR
   const oddsB = volume > 0 ? ((totalB / volume) * 100).toFixed(1) : '50.0';
   return {
     pool_id: poolId ?? pool.id ?? 0,
-    title: pool.title ?? '',
-    description: pool.description ?? '',
+    title: sanitizeDisplayText(pool.title),
+    description: sanitizeDisplayText(pool.description),
     outcome_a: pool.outcomeA ?? '',
     outcome_b: pool.outcomeB ?? '',
     total_a_stx: totalA,

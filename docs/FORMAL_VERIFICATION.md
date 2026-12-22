@@ -31,6 +31,7 @@ over its domain — the outcome-range checks, for instance — the suite says so
 | Module | Verifies | Issue |
 |--------|----------|-------|
 | `cross_contract.rs` | Invariants across the `predinex` ↔ token boundary | #1116 |
+| `fee_accounting.rs` | Bet-fee deductions, settlement fees, payout rounding, and custody across claims | — |
 | `upgrade_safety.rs` | The schema-version state machine and migration paths | #1117 |
 | `oracle_spec.rs` | The settlement authority that resolves markets | #1118 |
 | `interest_rate.rs` (in `stellar-lend`) | The interest-rate guard's boundary conditions | #1119 |
@@ -98,6 +99,20 @@ commit together.
 | No replay | A settled claim cannot be paid twice |
 
 Bounds: 24 operations per sequence, 4 actors, up to 3 pools, over 6 fixed seeds.
+
+### `fee_accounting.rs` — fee conservation
+
+The deterministic lifecycle fixture enables a nonzero bet fee, uses gross
+bets that exercise integer-floor arithmetic, settles at a nonzero protocol
+fee, and claims for two winners. It checks global token conservation and the
+shared custody/accounting invariants after pool creation, each bet, settlement,
+and each claim. It also checks that pool totals contain only net stakes, the
+bet-fee recipient receives the deducted fees, and the treasury reconciles the
+bet fees, settlement fee, and final-claim payout dust.
+
+Bounds: one pool, three bets, two winners, and one fixed fee configuration.
+This is a focused example, not an exhaustive proof of all fee rates, tiers, or
+LP allocation configurations.
 
 ### `upgrade_safety.rs` — migration state (#1117)
 

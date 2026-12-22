@@ -36,6 +36,7 @@ import { eventsRouter } from './routes/events.js';
 import { gasEstimateRouter } from './routes/gasEstimate.js';
 import { insuranceRouter } from './routes/insurance.js';
 import { createMarketsRouter, type TradeHistorySource } from './routes/markets.js';
+import { observabilityRouter } from './routes/observability.js';
 import { positionsRouter } from './routes/positions.js';
 import { createReferralRouter, defaultReferralService } from './routes/referral.js';
 import { reputationRouter } from './routes/reputation.js';
@@ -101,12 +102,13 @@ export function createApp(tradeHistorySource?: TradeHistorySource): Express {
   app.disable('x-powered-by');
   app.use(helmet());
 
-  // 1. Install CORS middleware ahead of all routes (explicit allowlist, no '*').
-  app.use(corsMiddleware);
-
-  // 2. Correlation context + structured access logging (see #1491). Installed
-  //    before body parsing so validation errors are correlated too.
+  // 1. Correlation context + structured access logging (see #1491, #1767).
+  //    Installed first so CORS, auth, rate-limit, and body-parser rejections
+  //    all log with the active correlationId and echo correlation headers.
   app.use(requestContextMiddleware);
+
+  // 2. Install CORS middleware ahead of routes (explicit allowlist, no '*').
+  app.use(corsMiddleware);
 
   // 3. Request body parsing.
   app.use(express.json({ limit: '1mb' }));
@@ -187,6 +189,7 @@ export function createApp(tradeHistorySource?: TradeHistorySource): Express {
   app.use('/api/gas-estimate', gasEstimateRouter);
   app.use('/api/insurance', insuranceRouter);
   app.use('/api/markets', createMarketsRouter(undefined, undefined, tradeHistorySource));
+  app.use('/api/observability', observabilityRouter);
   app.use('/api/positions', positionsRouter);
   app.use('/api/referral', createReferralRouter(defaultReferralService));
   app.use('/api/reputation', reputationRouter);

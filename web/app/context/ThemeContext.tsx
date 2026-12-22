@@ -10,40 +10,64 @@ interface ThemeContextType {
   setTheme: (theme: Theme) => void;
 }
 
+const THEME_STORAGE_KEY = 'theme';
+
+function isValidTheme(value: unknown): value is Theme {
+  return value === 'light' || value === 'dark';
+}
+
+function readStoredTheme(): Theme | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return isValidTheme(stored) ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredTheme(theme: Theme): void {
+  if (typeof window === 'undefined' || !isValidTheme(theme)) return;
+  try {
+    window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+  } catch {
+    // Storage may be unavailable or full in restricted browsing modes.
+  }
+}
+
 const ThemeContext = createContext<ThemeContextType | undefined>(undefined);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setThemeState] = useState<Theme>('light');
 
   const applyTheme = (newTheme: Theme) => {
-    if (typeof document === 'undefined') return;
-
-    const root = document.documentElement;
-    if (newTheme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
+    if (typeof document !== 'undefined') {
+      const root = document.documentElement;
+      if (newTheme === 'dark') {
+        root.classList.add('dark');
+      } else {
+        root.classList.remove('dark');
+      }
     }
 
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem('theme', newTheme);
-    }
+    writeStoredTheme(newTheme);
   };
 
   useEffect(() => {
-    const stored = typeof localStorage !== 'undefined' ? (localStorage.getItem('theme') as Theme | null) : null;
+    const stored = readStoredTheme();
 
     const prefersDark =
       typeof window !== 'undefined' && typeof window.matchMedia === 'function'
         ? window.matchMedia('(prefers-color-scheme: dark)').matches
         : false;
 
-    const initialTheme = stored || (prefersDark ? 'dark' : 'light');
+    const initialTheme = stored ?? (prefersDark ? 'dark' : 'light');
     setThemeState(initialTheme);
     applyTheme(initialTheme);
   }, []);
 
   const setTheme = (newTheme: Theme) => {
+    if (!isValidTheme(newTheme)) return;
     setThemeState(newTheme);
     applyTheme(newTheme);
   };

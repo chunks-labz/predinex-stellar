@@ -6,6 +6,8 @@ import Navbar from '@/components/Navbar';
 import RouteErrorBoundary from '../../components/RouteErrorBoundary';
 import Card from '../../components/ui/Card';
 import { useAnalytics } from '../lib/hooks/useAnalytics';
+import { useViewportWidth } from '../lib/hooks/useViewportWidth';
+import { boundHistoryForViewport } from '../lib/chart-history';
 import {
   BarChart,
   Bar,
@@ -254,6 +256,7 @@ function PoolBreakdownChart({
 function AnalyticsContent() {
   const { metrics, volumeHistory, isLoading, error } = useAnalytics();
   const [timeRange, setTimeRange] = useState<TimeRange>('7d');
+  const viewportWidth = useViewportWidth();
 
   const filteredVolumeHistory = useMemo(() => {
     if (!volumeHistory.length) return [];
@@ -266,6 +269,11 @@ function AnalyticsContent() {
         return volumeHistory;
     }
   }, [volumeHistory, timeRange]);
+
+  const chartVolumeHistory = useMemo(
+    () => boundHistoryForViewport(filteredVolumeHistory, viewportWidth),
+    [filteredVolumeHistory, viewportWidth],
+  );
 
   const poolBreakdownData = useMemo(() => {
     if (!metrics) return [];
@@ -369,7 +377,7 @@ function AnalyticsContent() {
             {isLoading ? (
               <Skeleton className="h-[300px]" />
             ) : (
-              <VolumeBarChart data={filteredVolumeHistory} />
+              <VolumeBarChart data={chartVolumeHistory} />
             )}
           </Card>
 

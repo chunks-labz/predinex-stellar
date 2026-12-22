@@ -1,25 +1,32 @@
 # Operations and documentation index
 
+- [HTTP API Error Code Reference](./API_ERROR_CODES.md) — shared and route-specific HTTP API error codes, response handling, and retry guidance.
+- [Maintenance Window Communication](./MAINTENANCE_COMMUNICATION.md) — announcement checklist and templates for planned maintenance, extensions, and completion.
+- [Contributor Setup Guide](../CONTRIBUTING.md) — prerequisites, local setup, checks, and pull request workflow.
 - [Production Incident Runbook](./INCIDENT_RUNBOOK.md) — severity, escalation, and copyable playbooks for common production incidents.
+- [Stuck Settlement Queue Runbook](./STUCK_SETTLEMENT_QUEUE_RUNBOOK.md) — detect, quarantine, and safely drain a backlog of expired pools waiting on settlement.
 - [Paused-Contract Runbook](./PAUSED_CONTRACT_RUNBOOK.md) — detection, caller impact, unpause authorization, and post-incident checks for a globally paused contract.
+- [Event Schema Versioning](./EVENT_SCHEMA_VERSIONING.md) — `v1` event topic marker, compatibility/upgrade rules, and consumer guidance.
 - [Oracle Key Rotation](./ORACLE_ROTATION.md) — rotating the settlement signer and resolution-oracle credential, with rollback and verification.
+- [Key Custody Requirements](./KEY_CUSTODY_REQUIREMENTS.md) — custody, storage, separation-of-duties, and rotation requirements for every fund- or deploy-capable key.
 - [Oracle Message Format](./ORACLE_MESSAGE_FORMAT.md) — canonical signed payload, verification, expiry, and replay rules.
 - [Market Lifecycle State Machine](./MARKET_LIFECYCLE.md) — states, transitions, triggers, and permissioned roles.
 - [Indexer Cursor Backup](./INDEXER_CURSOR_BACKUP.md) — checkpoint backup, restore, replay, and retention procedure.
+- [Indexer Lag Monitoring](./INDEXER_LAG_MONITORING.md) — chain/indexed height metrics, lag threshold, alerts, and response steps.
+- [Oracle Feed Freshness Monitoring](./ORACLE_FRESHNESS_MONITORING.md) — per-feed update tracking, staleness alerts, and triage.
 - [Reproducible Local Development Container](./LOCAL_DEV_CONTAINER.md) — pinned toolchain container and VS Code configuration.
 - [Fee Schedule and Caps](./FEE_SCHEDULE.md) — every protocol fee, who pays it, and the constant and error code that cap it.
 - [Claim Lifecycle](./CLAIM_LIFECYCLE.md) — resolved vs. finalized vs. claimed, and which views report each.
 - [Deployment Runbook](./DEPLOYMENT_RUNBOOK.md) — deployment, monitoring, and emergency procedures.
+- [Deployment Verification Checklist](./DEPLOYMENT_VERIFICATION_CHECKLIST.md) — copyable pre-deploy, deploy, and post-deploy gates with sign-off.
+- [Dependency Update Cadence](./DEPENDENCY_UPDATE_CADENCE.md) — weekly Dependabot/audit cadence, urgent security updates, and release gates.
 - [Local Runbook](./local-runbook.md) — local end-to-end setup.
+- [Local Development Troubleshooting](./LOCAL_DEV_TROUBLESHOOTING.md) — fixes for common environment, database, wallet, RPC, and toolchain issues.
 - [Structured Logging and Correlation IDs](./LOGGING.md) — JSON log schema and request/job correlation.
 - [Environment Variables and Secrets](./ENVIRONMENT_VARIABLES.md) — required web/API/bot variables and GitHub Actions secrets.
 - [Failed Market Creation Monitoring](./MARKET_CREATION_MONITORING.md) — what failed `create_market` attempts record, the repeated-failure alert, and triage.
+- [Fee Accumulator Growth Monitoring](./FEE_ACCUMULATOR_MONITORING.md) — windowed treasury fee growth alert, monotonic source, fallback caveat, and triage.
 - [Database Migrations and the Rollback Dry Run](./MIGRATIONS.md) — the migration rollback gate and how to run it locally.
-- [API Authentication](./API_AUTHENTICATION.md) — where API keys come from, how to send them, roles, expiry, and common `401` and startup errors.
-- [API Rate Limits](./RATE_LIMITS.md) — limit tiers, buckets per key or IP, response headers, `429` responses, and retry guidance.
-- [Glossary of Market Terms](./GLOSSARY.md) — definitions for market, position, outcome, collateral, oracle, resolution, settlement and related terms.
-- [Collateral Approval Flow](./COLLATERAL_APPROVAL.md) — steps before a first trade, what each wallet prompt moves, and how to revoke access.
 - [API Integration Examples](./API_INTEGRATION_EXAMPLES.md) — copyable request, response, and error examples for documented API endpoints.
 - [Database Backup Restore Drill](./BACKUP_RESTORE_DRILL.md) — automated backup fixture restore drill and schema/data verification.
 - [Graceful Shutdown Smoke Check](./GRACEFUL_SHUTDOWN.md) — SIGTERM smoke check, worker draining, and deployment logging.
-- [Pool Stake-Cap Configuration](./STAKE_CAP.md) — contract field, setter/getter API, error codes, frontend UX states, and operator CLI examples.

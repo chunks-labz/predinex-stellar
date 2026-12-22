@@ -2,6 +2,9 @@
  * Machine-readable reasons a price sample set can be rejected.
  *
  * - `invalid_sample`: a sample failed the positivity/finiteness checks in `addSample`.
+ * - `invalid_timestamp`: a sample or evaluation timestamp is missing, non-finite, or non-positive.
+ * - `future_timestamp`: a sample timestamp exceeds the allowed future clock skew.
+ * - `stale_sample`: an ingested sample is already older than `maxSampleAgeSecs`.
  * - `insufficient_samples`: fewer usable samples than `minSamples`.
  * - `no_active_samples`: every sample aged out of the retention window.
  * - `twap_window_too_short`: usable samples span less than `minWindowSecs`.
@@ -11,6 +14,9 @@
  */
 export type PriceErrorCode =
   | 'invalid_sample'
+  | 'invalid_timestamp'
+  | 'future_timestamp'
+  | 'stale_sample'
   | 'insufficient_samples'
   | 'no_active_samples'
   | 'twap_window_too_short'
@@ -41,6 +47,8 @@ export interface TwapPolicy {
   minWindowSecs: number;
   maxSampleAgeSecs: number;
   maxDeviationBps: number;
+  /** Maximum future clock skew allowed on price feed timestamps (default 60s). */
+  maxFutureSkewSecs?: number;
 }
 
 export interface TwapResult {
@@ -56,17 +64,26 @@ const DEFAULT_TWAP_POLICY: TwapPolicy = {
   minWindowSecs: 300,
   maxSampleAgeSecs: 900,
   maxDeviationBps: 150,
+  maxFutureSkewSecs: 60,
 };
 
 export class PriceAggregator {
-  private readonly policy: TwapPolicy;
+  private readonly policy: Required<TwapPolicy>;
   private readonly samples = new Map<string, PriceSample[]>();
 
   constructor(policy: Partial<TwapPolicy> = {}) {
-    this.policy = { ...DEFAULT_TWAP_POLICY, ...policy };
+    const merged = { ...DEFAULT_TWAP_POLICY, ...policy };
+    const skew = merged.maxFutureSkewSecs ?? 60;
+    if (!Number.isFinite(skew) || skew < 0) {
+      throw new PriceValidationError(
+        'invalid_timestamp',
+        'maxFutureSkewSecs must be a non-negative finite number'
+      );
+    }
+    this.policy = { ...merged, maxFutureSkewSecs: skew };
   }
 
-  addSample(sample: PriceSample, now: number = Date.now()): void {
+  addSample(sample: PriceSample, now?: number): void {
     if (!Number.isFinite(sample.price) || sample.price <= 0) {
       throw new PriceValidationError('invalid_sample', 'price must be finite and positive');
     }
@@ -75,11 +92,40 @@ export class PriceAggregator {
       throw new PriceValidationError('invalid_sample', 'liquidity must be finite and positive');
     }
 
+    if (!Number.isFinite(sample.timestamp) || sample.timestamp <= 0) {
+      throw new PriceValidationError(
+        'invalid_timestamp',
+        'sample timestamp must be finite and positive'
+      );
+    }
+
+    if (now !== undefined) {
+      if (!Number.isFinite(now) || now <= 0) {
+        throw new PriceValidationError(
+          'invalid_timestamp',
+          'evaluation timestamp must be finite and positive'
+        );
+      }
+      if (sample.timestamp > now + this.policy.maxFutureSkewSecs) {
+        throw new PriceValidationError(
+          'future_timestamp',
+          'sample timestamp exceeds allowed future clock skew'
+        );
+      }
+      if (now - sample.timestamp > this.policy.maxSampleAgeSecs) {
+        throw new PriceValidationError(
+          'stale_sample',
+          'sample timestamp is older than maxSampleAgeSecs'
+        );
+      }
+    }
+
     const existing = this.samples.get(sample.pair) ?? [];
     existing.push(sample);
     existing.sort((a, b) => a.timestamp - b.timestamp);
 
-    const active = existing.filter((s) => now - s.timestamp <= this.policy.maxSampleAgeSecs);
+    const referenceNow = now ?? existing[existing.length - 1]!.timestamp;
+    const active = existing.filter((s) => referenceNow - s.timestamp <= this.policy.maxSampleAgeSecs);
     this.samples.set(sample.pair, active);
   }
 
@@ -171,8 +217,21 @@ export class PriceAggregator {
   }
 
   private getActiveSamples(pair: string, now: number): PriceSample[] {
-    return (this.samples.get(pair) ?? []).filter(
-      (sample) => now - sample.timestamp <= this.policy.maxSampleAgeSecs
-    );
+    if (!Number.isFinite(now) || now <= 0) {
+      throw new PriceValidationError(
+        'invalid_timestamp',
+        'evaluation timestamp must be finite and positive'
+      );
+    }
+
+    return (this.samples.get(pair) ?? []).filter((sample) => {
+      if (sample.timestamp > now + this.policy.maxFutureSkewSecs) {
+        throw new PriceValidationError(
+          'future_timestamp',
+          'stored sample timestamp exceeds allowed future clock skew'
+        );
+      }
+      return now - sample.timestamp <= this.policy.maxSampleAgeSecs;
+    });
   }
 }

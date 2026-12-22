@@ -1,12 +1,14 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useId } from 'react';
 import { useWallet } from './WalletAdapterProvider';
 import Card from './ui/Card';
+import ConfirmActionDialog from './ConfirmActionDialog';
 import { AlertCircle } from 'lucide-react';
 import { predinexReadApi } from '@/app/lib/adapters/predinex-read-api';
 import { predinexContract } from '@/app/lib/adapters/predinex-contract';
 import { TxStage } from '@/app/lib/soroban-transaction-service';
+import { FOCUS_RING_CLASSES } from '@/app/lib/focus-styles';
 
 interface LiquidityProviderDashboardProps {
   poolId: number;
@@ -28,11 +30,17 @@ export default function LiquidityProviderDashboard({
   const [activeTab, setActiveTab] = useState<'position' | 'deposit' | 'withdraw' | 'stake'>('position');
   const [txStage, setTxStage] = useState<TxStage>('idle');
   const [txError, setTxError] = useState<string | null>(null);
+  const [pendingAction, setPendingAction] = useState<'withdraw' | 'stake' | null>(null);
+  const isBusy = txStage !== 'idle' && txStage !== 'success' && txStage !== 'error';
 
   const [depositAmount, setDepositAmount] = useState('');
   const [withdrawShares, setWithdrawShares] = useState('');
   const [stakeShares, setStakeShares] = useState('');
   const [lockDays, setLockDays] = useState('30');
+  const depositAmountId = useId();
+  const withdrawSharesId = useId();
+  const stakeSharesId = useId();
+  const lockDaysId = useId();
 
   const fetchLPData = useCallback(async () => {
     if (!address) return;
@@ -51,7 +59,7 @@ export default function LiquidityProviderDashboard({
       setStakedShares(stake?.shares ?? 0);
       setStakedUntil(stake?.lockUntil ?? 0);
       if (totalSh) {
-        setTotalShares(totalSh.participantCount ?? 0);
+        setTotalShares(totalSh.participant_count ?? 0);
       }
       if (totalLiq) {
         setTotalLiquidity((totalLiq.totalA ?? 0) + (totalLiq.totalB ?? 0));
@@ -142,6 +150,38 @@ export default function LiquidityProviderDashboard({
     });
   }, [pendingRewards, wallet, poolId, withTxHandling]);
 
+  const requestWithdraw = () => {
+    if (isBusy || !withdrawShares || Number(withdrawShares) <= 0) return;
+    setPendingAction('withdraw');
+  };
+
+  const requestStake = () => {
+    if (isBusy || !stakeShares || Number(stakeShares) <= 0 || !lockDays) return;
+    setPendingAction('stake');
+  };
+
+  const confirmPendingAction = () => {
+    const action = pendingAction;
+    setPendingAction(null);
+    if (action === 'withdraw') handleWithdraw();
+    if (action === 'stake') handleStake();
+  };
+
+  const pendingActionDetails =
+    pendingAction === 'withdraw'
+      ? {
+          title: 'Confirm liquidity withdrawal',
+          description: `Withdraw ${withdrawShares} LP shares from pool #${poolId}? Your share of the pool and its future rewards will be reduced.`,
+          confirmLabel: 'Withdraw liquidity',
+        }
+      : pendingAction === 'stake'
+        ? {
+            title: 'Confirm share lock',
+            description: `Lock ${stakeShares} LP shares for ${lockDays} days? Locked shares cannot be withdrawn until the lock expires.`,
+            confirmLabel: 'Lock shares',
+          }
+        : null;
+
   if (!address) {
     return (
       <Card className="p-6">
@@ -174,12 +214,13 @@ export default function LiquidityProviderDashboard({
     );
   }
 
-  const isBusy = txStage !== 'idle' && txStage !== 'success' && txStage !== 'error';
-
   const TabButton = ({ id, label }: { id: 'position' | 'deposit' | 'withdraw' | 'stake'; label: string }) => (
     <button
+      type="button"
+      role="tab"
+      aria-selected={activeTab === id}
       onClick={() => { setActiveTab(id); setTxError(null); }}
-      className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${
+      className={`px-4 py-2 text-sm font-medium border-b-2 transition-colors ${FOCUS_RING_CLASSES} ${
         activeTab === id
           ? 'border-primary text-primary'
           : 'border-transparent text-muted-foreground hover:text-foreground'
@@ -192,8 +233,9 @@ export default function LiquidityProviderDashboard({
   const percentageOfPool = totalLiquidity > 0 ? (lpShares / totalLiquidity) * 100 : 0;
 
   return (
-    <Card className="p-0">
-      <div className="flex border-b border-border/40">
+    <>
+      <Card className="p-0">
+      <div role="tablist" className="flex border-b border-border/40">
         <TabButton id="position" label="Your Position" />
         <TabButton id="deposit" label="Deposit" />
         <TabButton id="withdraw" label="Withdraw" />
@@ -279,13 +321,14 @@ export default function LiquidityProviderDashboard({
             <h3 className="font-semibold mb-4">Provide Liquidity</h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm font-medium block mb-2">Amount (USDC)</label>
+                <label htmlFor={depositAmountId} className="text-sm font-medium block mb-2">Amount (USDC)</label>
                 <input
+                  id={depositAmountId}
                   type="number"
                   value={depositAmount}
                   onChange={(e) => setDepositAmount(e.target.value)}
                   placeholder="0.00"
-                  className="w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary outline-none"
+                  className={`w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary ${FOCUS_RING_CLASSES}`}
                 />
               </div>
               <button
@@ -307,13 +350,14 @@ export default function LiquidityProviderDashboard({
             <h3 className="font-semibold mb-4">Withdraw Liquidity</h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm font-medium block mb-2">LP Shares to Withdraw</label>
+                <label htmlFor={withdrawSharesId} className="text-sm font-medium block mb-2">LP Shares to Withdraw</label>
                 <input
+                  id={withdrawSharesId}
                   type="number"
                   value={withdrawShares}
                   onChange={(e) => setWithdrawShares(e.target.value)}
                   placeholder="0.00"
-                  className="w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary outline-none"
+                  className={`w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary ${FOCUS_RING_CLASSES}`}
                 />
               </div>
               <div>
@@ -326,7 +370,7 @@ export default function LiquidityProviderDashboard({
                         const unstaked = lpShares - stakedShares;
                         setWithdrawShares(String(Math.floor(unstaked * pct / 100)));
                       }}
-                      className="flex-1 px-2 py-1 text-xs border border-border/50 rounded hover:bg-muted/50 transition-colors"
+                      className={`flex-1 px-2 py-1 text-xs border border-border/50 rounded hover:bg-muted/50 transition-colors ${FOCUS_RING_CLASSES}`}
                     >
                       {pct}%
                     </button>
@@ -334,7 +378,7 @@ export default function LiquidityProviderDashboard({
                 </div>
               </div>
               <button
-                onClick={handleWithdraw}
+                onClick={requestWithdraw}
                 disabled={isBusy || !withdrawShares || Number(withdrawShares) <= 0}
                 className="w-full px-4 py-2 bg-primary text-primary-foreground rounded-lg font-medium hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -349,21 +393,23 @@ export default function LiquidityProviderDashboard({
             <h3 className="font-semibold mb-4">Stake LP Tokens</h3>
             <div className="space-y-4">
               <div>
-                <label className="text-sm font-medium block mb-2">Shares to Stake</label>
+                <label htmlFor={stakeSharesId} className="text-sm font-medium block mb-2">Shares to Stake</label>
                 <input
+                  id={stakeSharesId}
                   type="number"
                   value={stakeShares}
                   onChange={(e) => setStakeShares(e.target.value)}
                   placeholder="0.00"
-                  className="w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary outline-none"
+                  className={`w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground placeholder-muted-foreground focus:border-primary ${FOCUS_RING_CLASSES}`}
                 />
               </div>
               <div>
-                <label className="text-sm font-medium block mb-2">Lock Period (days)</label>
+                <label htmlFor={lockDaysId} className="text-sm font-medium block mb-2">Lock Period (days)</label>
                 <select
+                  id={lockDaysId}
                   value={lockDays}
                   onChange={(e) => setLockDays(e.target.value)}
-                  className="w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground focus:border-primary outline-none"
+                  className={`w-full px-4 py-2 bg-background border border-border/50 rounded-lg text-foreground focus:border-primary ${FOCUS_RING_CLASSES}`}
                 >
                   <option value="30">30 days (1.5x rewards)</option>
                   <option value="90">90 days (2x rewards)</option>
@@ -371,7 +417,7 @@ export default function LiquidityProviderDashboard({
                 </select>
               </div>
               <button
-                onClick={handleStake}
+                onClick={requestStake}
                 disabled={isBusy || !stakeShares || Number(stakeShares) <= 0}
                 className="w-full px-4 py-2 bg-primary text-primary-foreground rounded-lg font-medium hover:brightness-110 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
               >
@@ -381,6 +427,20 @@ export default function LiquidityProviderDashboard({
           </div>
         )}
       </div>
-    </Card>
+      </Card>
+
+      {pendingActionDetails && (
+        <ConfirmActionDialog
+          isOpen
+          title={pendingActionDetails.title}
+          description={pendingActionDetails.description}
+          confirmLabel={pendingActionDetails.confirmLabel}
+          cancelLabel="Keep position"
+          tone="danger"
+          onConfirm={confirmPendingAction}
+          onCancel={() => setPendingAction(null)}
+        />
+      )}
+    </>
   );
 }

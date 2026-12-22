@@ -3,6 +3,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getPoolFromSoroban } from '../../../../lib/soroban-read-api';
 import { checkRateLimit, rateLimitHeaders } from '@/app/lib/rate-limit';
 import { stroopsToUnits } from '@/app/lib/formatting';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 
 export const runtime = 'nodejs';
 
@@ -52,7 +53,7 @@ export async function GET(
       const pool = result.pool;
       if (pool) {
         title = pool.title;
-        subtitle = pool.description || `Pool #${poolId} on Predinex`;
+        subtitle = sanitizeDisplayText(pool.description) || `Pool #${poolId} on Predinex`;
         outcomeA = pool.outcomeA;
         outcomeB = pool.outcomeB;
         status = pool.settled ? 'Settled' : pool.status === 'expired' ? 'Expired' : 'Active';
