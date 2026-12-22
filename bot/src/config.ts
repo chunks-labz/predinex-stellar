@@ -54,6 +54,12 @@ export interface BotConfig {
   /** Volume bonus percentage (0â€“100) applied to calculateVolumeBonus. */
   volumeBonusPercent: number;
 
+  // Dispute SLA alerting
+  /** Enable the disputed-pool SLA monitor. */
+  disputeSlaEnabled: boolean;
+  /** Max age (seconds) for a disputed pool before alerting. */
+  disputeSlaSeconds: number;
+
   // Oracle resolution
   /** Base URL of the external resolution oracle (e.g. https://oracle.example.com). Null = disabled. */
   oracleUrl: string | null;
@@ -246,6 +252,15 @@ export function loadConfig(): BotConfig {
     errors.push(`VOLUME_BONUS_PERCENT must be an integer between 0 and 100`);
   }
 
+  // Dispute SLA monitor: alerts when a pool stays disputed longer than threshold.
+  const disputeSlaEnabled =
+    optionalEnv("DISPUTE_SLA_ENABLED", "true").toLowerCase() === "true";
+  const disputeSlaSeconds = parsePositiveInt(
+    optionalEnv("DISPUTE_SLA_SECONDS", String(24 * 60 * 60)),
+    "DISPUTE_SLA_SECONDS",
+    errors,
+  );
+
   const oracleUrl = process.env["ORACLE_URL"]?.trim() || null;
   const oracleSecret = process.env["ORACLE_SECRET"]?.trim() || null;
   const oracleFallbackToDefault =
@@ -385,6 +400,8 @@ export function loadConfig(): BotConfig {
     autoSettleEnabled,
     defaultWinningOutcome,
     volumeBonusPercent,
+    disputeSlaEnabled,
+    disputeSlaSeconds,
     oracleUrl,
     oracleSecret,
     oracleFallbackToDefault,
