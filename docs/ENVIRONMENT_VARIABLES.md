@@ -44,6 +44,9 @@ Copy `api/.env.example` to `api/.env`. See [`api/README.md`](../api/README.md) f
 | `RATE_LIMIT_WINDOW_MS`, `RATE_LIMIT_MAX_REQUESTS`, `RATE_LIMIT_STRICT_MAX_REQUESTS` | No | `60000`, `100`, `20` | Rate-limit window and request budgets. Invalid values fall back to defaults. |
 | `OTEL_TRACING_ENABLED`, `OTEL_SERVICE_NAME` | No | `false`, `predinex-api` | Opt-in OTLP tracing; also set the standard `OTEL_EXPORTER_OTLP_ENDPOINT` when enabled. |
 | `MARKET_CREATION_FAILURE_ALERT_THRESHOLD`, `MARKET_CREATION_FAILURE_WINDOW_SECONDS` | No | `5`, `900` | Failed on-chain market creations within the window that trigger a `market_creation_failure_alert` log. See [MARKET_CREATION_MONITORING.md](./MARKET_CREATION_MONITORING.md). Invalid values fall back to defaults. |
+| `SOROBAN_RPC_URL` (or `RPC_URL`), `INDEXER_STATUS_URL` | Indexer lag metrics | — | RPC `getLatestLedger` endpoint and JSON status endpoint returning `indexedLedger`. See [INDEXER_LAG_MONITORING.md](./INDEXER_LAG_MONITORING.md). |
+| `INDEXER_LAG_THRESHOLD_LEDGERS` | No | `60` | Ledger lag that triggers `indexer_lag_alert`. |
+| `ORACLE_FEED_FRESHNESS_THRESHOLD_SECS` | No | `900` | Seconds without a successful update before `stale_oracle_feed_alert`. See [ORACLE_FRESHNESS_MONITORING.md](./ORACLE_FRESHNESS_MONITORING.md). |
 
 ---
 
@@ -57,7 +60,24 @@ The full table is in [`bot/DEPLOYMENT.md`](../bot/DEPLOYMENT.md). The minimum re
 | `CONTRACT_ID` | **Yes** | — | Predinex contract ID (`C…` strkey). |
 | `BOT_SECRET_KEY` | **Yes** | — | Bot wallet secret; must be a contract admin. Treat it as a root credential. |
 
-`STELLAR_NETWORK` defaults to `testnet`. `AUTO_SETTLE_ENABLED`, oracle settings, webhook settings, and retry knobs are optional and documented in the bot deployment guide.
+`STELLAR_NETWORK` defaults to `testnet`. `AUTO_SETTLE_ENABLED`, oracle settings, webhook settings, and retry knobs are optional and documented in the bot deployment guide. Webhook delivery alerts are configured with `WEBHOOK_FAILURE_ALERT_THRESHOLD`, `WEBHOOK_FAILURE_WINDOW_SECONDS`, and optional `WEBHOOK_CONSUMER_NAME`; see [WEBHOOK_DELIVERY_MONITORING.md](./WEBHOOK_DELIVERY_MONITORING.md).
+
+Bot service configuration defaults (see [`bot/DEPLOYMENT.md`](../bot/DEPLOYMENT.md) for the full table):
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `POLL_INTERVAL_MS` | `300000` | Poll interval (ms) |
+| `BATCH_SIZE` | `100` | Pools read per RPC call (max 100) |
+| `RPC_MAX_CONCURRENT_REQUESTS` | `4` | Max concurrent in-flight RPC requests/subscriptions |
+| `MAX_RETRIES` | `3` | Max transaction/RPC retry attempts |
+| `RETRY_BASE_DELAY_MS` | `1000` | Base retry delay (ms) |
+| `WEBHOOK_TIMEOUT_MS` | `10000` | Webhook delivery timeout (ms) |
+| `WEBHOOK_MAX_RETRIES` | `3` | Total webhook delivery attempts (including first) |
+| `WEBHOOK_RETRY_BASE_DELAY_MS` | `1000` | Base webhook backoff delay (ms) |
+| `HEALTH_CHECK_PORT` | `3000` | Health/metrics port |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `DISPUTE_SLA_ENABLED` | `true` | Enable scheduled stuck-dispute SLA checks |
+| `DISPUTE_SLA_SECONDS` | `86400` | Max age (seconds) for a disputed pool before alerting |
 
 ---
 
@@ -65,21 +85,29 @@ The full table is in [`bot/DEPLOYMENT.md`](../bot/DEPLOYMENT.md). The minimum re
 
 Secrets are configured under the repository's **Settings → Secrets and variables → Actions**. `GITHUB_TOKEN` is provided automatically and does not need to be created.
 
-| Secret | Workflow | Required | Purpose |
-| --- | --- | --- | --- |
-| `STELLAR_TESTNET_SECRET_KEY` | `deploy-testnet.yml` | **Yes** | Testnet deployer key; also becomes the contract treasury. |
-| `MAINNET_DEPLOYER_SECRET` | `deploy-mainnet.yml` | **Yes** | Mainnet deployer key. |
-| `MAINNET_XLM_SAC` | `deploy-mainnet.yml` | **Yes** | XLM Stellar Asset Contract ID used during initialization. |
-| `MAINNET_TREASURY_ADDRESS` | `deploy-mainnet.yml` | **Yes** | Treasury recipient; the workflow fails when it is empty. |
-| `VALIDATION_CLOUD_KEY` | `deploy-mainnet.yml` | **Yes** | Key used in the Validation Cloud mainnet RPC URL. |
-| `STELLAR_MAINNET_BETTOR_SECRET_KEY` | `deploy-mainnet.yml` | Only with `run_lifecycle_smoke: true` | Pre-funded bettor key for the paid settlement smoke test. |
-| `VERCEL_TOKEN` | `preview-deploy.yml` | **Yes**, for preview deploys | Vercel CLI authentication. |
-| `VERCEL_ORG_ID` | `preview-deploy.yml` | **Yes**, for preview deploys | Vercel organization ID. |
-| `VERCEL_PROJECT_ID` | `preview-deploy.yml` | **Yes**, for preview deploys | Vercel project ID. |
-| `MAINNET_CONTRACT_ID` | `verify-contract-bytecode.yml` | When no contract ID is supplied to the workflow | Deployed mainnet contract to verify. |
-| `TESTNET_CONTRACT_ID` | `verify-contract-bytecode.yml` | When no contract ID is supplied to the workflow | Deployed testnet contract to verify. |
-| `PAT_TOKEN` | `tag-release.yml` | **Yes**, for release tags | Personal access token whose tag push triggers downstream workflows; `GITHUB_TOKEN` deliberately does not. |
-| `GITLEAKS_LICENSE` | `secrets-scan.yml` | No | Gitleaks Pro license key. |
+Configure the GitHub Actions environments `testnet` (staging) and `mainnet`
+(production). Store `STELLAR_TESTNET_SECRET_KEY` only in `testnet`; store the `MAINNET_*`,
+`VALIDATION_CLOUD_KEY`, and `STELLAR_MAINNET_BETTOR_SECRET_KEY` values only in
+`mainnet`. Remove any repository-level copies of these deployment secrets,
+otherwise they remain available to workflows outside the intended environment.
+Require approval for the `mainnet` environment according to the release policy;
+testnet deployments use the separate `testnet` environment.
+
+| Secret | Workflow | Scope | Required | Purpose |
+| --- | --- | --- | --- | --- |
+| `STELLAR_TESTNET_SECRET_KEY` | `deploy-testnet.yml` | `testnet` (staging) | **Yes** | Testnet deployer key; also becomes the contract treasury. |
+| `MAINNET_DEPLOYER_SECRET` | `deploy-mainnet.yml` | `mainnet` (production) | **Yes** | Mainnet deployer key. |
+| `MAINNET_XLM_SAC` | `deploy-mainnet.yml` | `mainnet` (production) | **Yes** | XLM Stellar Asset Contract ID used during initialization. |
+| `MAINNET_TREASURY_ADDRESS` | `deploy-mainnet.yml` | `mainnet` (production) | **Yes** | Treasury recipient; the workflow fails when it is empty. |
+| `VALIDATION_CLOUD_KEY` | `deploy-mainnet.yml` | `mainnet` (production) | **Yes** | Key used in the Validation Cloud mainnet RPC URL. |
+| `STELLAR_MAINNET_BETTOR_SECRET_KEY` | `deploy-mainnet.yml` | `mainnet` (production) | Only with `run_lifecycle_smoke: true` | Pre-funded bettor key for the paid settlement smoke test. |
+| `VERCEL_TOKEN` | `preview-deploy.yml` | Repository | **Yes**, for preview deploys | Vercel CLI authentication. |
+| `VERCEL_ORG_ID` | `preview-deploy.yml` | Repository | **Yes**, for preview deploys | Vercel organization ID. |
+| `VERCEL_PROJECT_ID` | `preview-deploy.yml` | Repository | **Yes**, for preview deploys | Vercel project ID. |
+| `MAINNET_CONTRACT_ID` | `verify-contract-bytecode.yml` | Repository | When no contract ID is supplied to the workflow | Deployed mainnet contract to verify. |
+| `TESTNET_CONTRACT_ID` | `verify-contract-bytecode.yml` | Repository | When no contract ID is supplied to the workflow | Deployed testnet contract to verify. |
+| `PAT_TOKEN` | `tag-release.yml` | Repository | **Yes**, for release tags | Personal access token whose tag push triggers downstream workflows; `GITHUB_TOKEN` deliberately does not. |
+| `GITLEAKS_LICENSE` | `secrets-scan.yml` | Repository | No | Gitleaks Pro license key. |
 
 Forks of this repository do not have these secrets; the deploy and preview workflows skip themselves on forks instead of failing noisily.
 
@@ -94,3 +122,24 @@ Forks of this repository do not have these secrets; the deploy and preview workf
 | `NEXT_PUBLIC_TOKEN_ID`, `NEXT_PUBLIC_NETWORK_PASSPHRASE` | No longer read by the web app; remove them |
 | `NEXT_PUBLIC_STACKS_API_URL` | No longer read by the web app; remove it |
 | `SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL` | No workflow reads these; remove them |
+
+---
+
+## 6. Fee accumulator monitor (`scripts/`)
+
+Used by `scripts/check-fee-accumulator-growth.py`. See [FEE_ACCUMULATOR_MONITORING.md](./FEE_ACCUMULATOR_MONITORING.md).
+
+| Variable | Required | Default | Purpose |
+| --- | --- | --- | --- |
+| `RPC_URL`, `STELLAR_RPC_URL` | No | Endpoint selected by `NETWORK` | Soroban RPC URL for `simulateTransaction`. |
+| `NETWORK` | No | `testnet` | Network label used for RPC default, state keys, and alerts. |
+| `CONTRACT_ID` | **Yes** | — | Deployed contract ID read by the monitor. |
+| `FEE_GROWTH_WINDOW_SECONDS` | No | `900` | Growth window in seconds. |
+| `FEE_GROWTH_THRESHOLD_PCT` | No | `25` | Percentage growth threshold per window. |
+| `FEE_GROWTH_MIN_DELTA_STROOPS` | No | `1000000000` | Absolute stroop delta floor (100 XLM). |
+| `FEE_GROWTH_INTERVAL_SECONDS` | No | `60` | Delay between continuous checks. |
+| `FEE_GROWTH_RPC_TIMEOUT_SECONDS` | No | `10` | RPC timeout in seconds. |
+| `FEE_GROWTH_STATE_FILE` | No | `monitoring-logs/fee-accumulator-samples.ndjson` | NDJSON path for windowed samples. |
+| `FEE_GROWTH_CONTRACT_LABEL` | No | `predinex` | Safe label in alerts; addresses are rejected. |
+
+Invalid numeric values fall back to the defaults. Command-line flags override these variables.

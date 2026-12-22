@@ -1,3 +1,5 @@
+import { normalizeAssetIdentifier } from '../lib/asset.js';
+
 export type MevProtectionDecision = 'allow' | 'review' | 'block';
 
 export interface MevProtectionConfig {
@@ -71,7 +73,10 @@ export class MevProtectionService {
       reasons.push('amount must be positive');
     }
 
-    if (quote.poolId !== operation.poolId || quote.asset !== operation.asset) {
+    if (
+      quote.poolId !== operation.poolId ||
+      normalizeAssetIdentifier(quote.asset) !== normalizeAssetIdentifier(operation.asset)
+    ) {
       reasons.push('quote does not match operation pool and asset');
     }
 
@@ -167,10 +172,11 @@ export class MevProtectionService {
   ): boolean {
     const windowStart =
       Math.min(operation.submittedAt, now) - this.config.minOrderDelaySecs;
+    const normalizedOpAsset = normalizeAssetIdentifier(operation.asset);
     const surroundingTrades = recentExecutions.filter(
       (execution) =>
         execution.poolId === operation.poolId &&
-        execution.asset === operation.asset &&
+        normalizeAssetIdentifier(execution.asset) === normalizedOpAsset &&
         execution.actor !== operation.actor &&
         execution.executedAt >= windowStart &&
         execution.executedAt <= now

@@ -14,9 +14,57 @@ interface UserBet {
 
 interface BetHistoryProps {
   bets: UserBet[];
+  isLoading?: boolean;
 }
 
-export default function BetHistory({ bets }: BetHistoryProps) {
+export default function BetHistory({ bets, isLoading = false }: BetHistoryProps) {
+  if (isLoading) {
+    return (
+      <div
+        className="glass rounded-xl border border-border overflow-hidden"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading portfolio table"
+      >
+        <span className="sr-only">Loading portfolio table…</span>
+        <div className="overflow-x-auto" aria-hidden="true">
+          <table className="w-full">
+            <thead>
+              <tr className="border-b border-border bg-muted/30">
+                <th className="px-6 py-4 text-left text-sm font-semibold">Pool</th>
+                <th className="px-6 py-4 text-left text-sm font-semibold">Amount</th>
+                <th className="px-6 py-4 text-left text-sm font-semibold">Outcome</th>
+                <th className="px-6 py-4 text-left text-sm font-semibold">Status</th>
+                <th className="px-6 py-4 text-left text-sm font-semibold">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[...Array(5)].map((_, i) => (
+                <tr key={i} className="border-b border-border">
+                  <td className="px-6 py-4">
+                    <div className="h-4 w-44 bg-muted/40 rounded animate-pulse" />
+                  </td>
+                  <td className="px-6 py-4">
+                    <div className="h-4 w-20 bg-muted/40 rounded animate-pulse" />
+                  </td>
+                  <td className="px-6 py-4">
+                    <div className="h-4 w-16 bg-muted/30 rounded animate-pulse" />
+                  </td>
+                  <td className="px-6 py-4">
+                    <div className="h-5 w-16 bg-muted/30 rounded animate-pulse" />
+                  </td>
+                  <td className="px-6 py-4">
+                    <div className="h-4 w-16 bg-muted/30 rounded animate-pulse" />
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    );
+  }
+
   if (bets.length === 0) {
     return (
       <div className="glass p-8 rounded-xl border border-border text-center">

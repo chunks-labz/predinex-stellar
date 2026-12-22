@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect } from 'react';
 import { ChevronDown, TrendingUp, Clock, Calendar, Users } from 'lucide-react';
 import { SortOption } from '@/app/lib/market-types';
+import { FOCUS_RING_CLASSES } from '@/app/lib/focus-styles';
 
 interface SortControlsProps {
   selectedSort: SortOption;
@@ -73,12 +74,10 @@ export default function SortControls({ selectedSort, onSortChange }: SortControl
 
         <button
           onClick={() => setIsOpen(!isOpen)}
-          className="w-full flex items-center justify-between gap-3 px-4 py-3 bg-muted/30 border border-muted/50
-                   rounded-lg hover:border-muted/70 focus:outline-none focus:ring-2 focus:ring-primary/50
-                   focus:border-primary/50 transition-all duration-200"
+          className={`w-full flex items-center justify-between gap-3 px-4 py-3 bg-muted/30 border border-muted/50
+                   rounded-lg hover:border-muted/70 focus:border-primary/50 transition-all duration-200 ${FOCUS_RING_CLASSES}`}
           aria-expanded={isOpen}
           aria-haspopup="listbox"
-          aria-labelledby="sort-label"
           aria-label={`Sort by: ${selectedOption.label}`}
         >
           <div className="flex items-center gap-3">
@@ -113,7 +112,7 @@ export default function SortControls({ selectedSort, onSortChange }: SortControl
                   onClick={() => handleSortSelect(option.value)}
                   className={`
                     w-full flex items-center gap-3 px-4 py-3 text-left transition-colors duration-150
-                    focus:outline-none focus:bg-primary/10
+                    focus:bg-primary/10 ${FOCUS_RING_CLASSES}
                     ${isSelected
                       ? 'bg-primary/10 text-primary'
                       : 'hover:bg-muted/50 text-foreground'

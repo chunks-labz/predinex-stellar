@@ -53,6 +53,27 @@ export function formatTokenAmount(stroops: bigint): string {
 }
 
 /**
+ * Format a raw or unit balance using the configured asset decimals
+ * (`TOKEN_CONFIG.DECIMALS` by default) and optional asset symbol (#1784).
+ */
+export function formatBalanceWithDecimals(
+  rawAmount: bigint | number,
+  decimals: number = TOKEN_CONFIG.DECIMALS,
+  symbol: string = TOKEN_SYMBOL,
+  isBaseUnits = true
+): string {
+  const safeDecimals = Math.max(0, Math.min(18, Math.floor(decimals)));
+  const divisor = isBaseUnits ? Math.pow(10, safeDecimals) : 1;
+  const numeric = Number(rawAmount) / divisor;
+  const safe = Number.isFinite(numeric) ? numeric : 0;
+  const formatted = safe.toLocaleString('en-US', {
+    minimumFractionDigits: Math.min(2, safeDecimals),
+    maximumFractionDigits: safeDecimals,
+  });
+  return symbol ? `${formatted} ${symbol}` : formatted;
+}
+
+/**
  * Backward-compatible alias for code still using the legacy STX naming.
  */
 export const formatStxAmount = formatTokenAmount;

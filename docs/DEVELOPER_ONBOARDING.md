@@ -13,7 +13,7 @@ Before diving in, verify your setup with this checklist:
 - [ ] Rust stable + Cargo (`cargo --version`)
 - [ ] WASM target installed (`rustup target list | grep wasm32-unknown-unknown`)
 - [ ] Stellar CLI 21+ installed (`stellar --version`)
-- [ ] Freighter wallet browser extension installed
+- [ ] Stellar-compatible wallet available through WalletConnect (see [wallet and network support](../web/docs/WALLET_NETWORK_SUPPORT.md))
 - [ ] Bootstrap script passes (`./scripts/bootstrap.sh`)
 - [ ] Repository cloned and web dependencies installed
 
@@ -30,7 +30,18 @@ Before diving in, verify your setup with this checklist:
 | **Rust + Cargo** | stable (1.74+) | Install via [rustup.rs](https://rustup.rs) |
 | **WASM Target** | — | Required for contract compilation |
 | **Stellar CLI** | 21+ | [Installation guide](https://developers.stellar.org/docs/build/smart-contracts/getting-started/setup) |
-| **Freighter Wallet** | latest | Browser extension: [freighter.app](https://www.freighter.app) |
+| **Stellar wallet** | WalletConnect-compatible | The current web UI connects through WalletConnect; Freighter is not a direct adapter in the active flow. |
+
+### Wallet Connection Prerequisites
+
+The current web app exposes WalletConnect as its supported wallet connection route. Before using it:
+
+1. Have a Stellar-compatible wallet that can connect through WalletConnect (for example, Freighter through WalletConnect, not a direct Freighter option).
+2. Select the same supported network configured for the app: Stellar Testnet or Mainnet.
+3. Ensure the account has the asset accepted by the selected pool and enough native Stellar asset to cover network fees.
+4. Approve the connection and each transaction in the wallet; betting, claiming, and other on-chain actions require a wallet signature.
+
+See the [wallet and network support page](../web/docs/WALLET_NETWORK_SUPPORT.md) for the current supported combinations and migration status.
 
 ### Installation Steps
 
