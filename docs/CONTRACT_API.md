@@ -185,6 +185,60 @@ Like `create_pool` but supports 2–10 named outcomes.
 
 ---
 
+### `create_pool_with_max_stake`
+
+```rust
+pub fn create_pool_with_max_stake(
+    env: Env,
+    creator: Address,
+    title: String,
+    description: String,
+    outcome_a: String,
+    outcome_b: String,
+    duration: u64,
+    amount: i128,
+    deposit_deadline: Option<u64>,
+    max_stake: Option<i128>,
+) -> Result<u32, ContractError>
+```
+
+**Auth:** `creator`  
+Creates a binary pool with an optional maximum total stake cap (`max_stake`). When `Some(cap)` is supplied, stakes that would push total pool stake above `cap` fail with `ContractError::PoolMaxStakeExceeded`. Passing `None` leaves the pool uncapped.
+
+**Returns:** `u32` — the new pool ID.  
+**Errors:** Same as `create_pool` plus `InvalidMaxStake` if `max_stake` is `Some(v)` with `v <= 0`.
+
+---
+
+### `set_pool_max_stake`
+
+```rust
+pub fn set_pool_max_stake(
+    env: Env,
+    caller: Address,
+    pool_id: u32,
+    max_stake: Option<i128>,
+) -> Result<(), ContractError>
+```
+
+**Auth:** Contract admin or the pool's `creator`  
+Sets or clears (`None`) the maximum total stake cap for `pool_id`. Emits `pool_max_stake_updated(pool_id, caller, max_stake)` with schema version `v1`.
+
+**Errors:** `PoolNotFound`, `Unauthorized`, `InvalidMaxStake`.
+
+---
+
+### `get_pool_max_stake` & `get_pool_stake_status`
+
+```rust
+pub fn get_pool_max_stake(env: Env, pool_id: u32) -> Result<Option<i128>, ContractError>
+pub fn get_pool_stake_status(env: Env, pool_id: u32) -> Result<PoolStakeSummary, ContractError>
+```
+
+Read-only helpers returning the pool's configured `max_stake` (`Option<i128>`) and `PoolStakeSummary { pool_id, current_total, max_stake }`.
+
+---
+
 ### `schedule_pool`
 
 ```rust
@@ -1201,8 +1255,10 @@ pub fn set_dispute_window(env: Env, caller: Address, window_secs: u64,) -> Resul
 pub fn dispute_pool(env: Env, caller: Address, pool_id: u32) -> Result<(), ContractError>
 ```
 
-**Auth:** TBD  
-**Description:** TBD
+**Auth:** Freeze admin (`caller`)  
+**Description:** Transitions a `Settled` or `ResolutionPending` pool into `Disputed` status within the configured `DisputeWindow`, suspending claims pending review.  
+**Errors:** `PoolNotFound`, `Unauthorized`, `FreezeAdminNotSet`, `PoolIsFrozen`, `PoolMustBeSettledToDispute`, `PoolIsDisputed`, `DisputeWindowExpired`.  
+**Events:** Emits `pool_disputed` (`v1`) with `PoolDisputedEvent { pool_id, disputer, disputed_outcome, timestamp, ledger_sequence }` once per dispute transition (never on normal settlement paths).
 
 ---
 

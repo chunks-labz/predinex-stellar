@@ -1,6 +1,8 @@
 # Operations and documentation index
 
 - [HTTP API Error Code Reference](./API_ERROR_CODES.md) — shared and route-specific HTTP API error codes, response handling, and retry guidance.
+- [Contract API Reference](./CONTRACT_API.md) — Soroban contract entrypoints, data types, error codes, and event reference.
+- [Contract Event Schema](../web/docs/CONTRACT_EVENTS.md) — versioned contract event topics and payload schemas for indexers.
 - [Maintenance Window Communication](./MAINTENANCE_COMMUNICATION.md) — announcement checklist and templates for planned maintenance, extensions, and completion.
 - [Contributor Setup Guide](../CONTRIBUTING.md) — prerequisites, local setup, checks, and pull request workflow.
 - [Production Incident Runbook](./INCIDENT_RUNBOOK.md) — severity, escalation, and copyable playbooks for common production incidents.

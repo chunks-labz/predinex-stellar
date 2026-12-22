@@ -54,6 +54,7 @@ import { Router, Request, Response, NextFunction } from 'express';
 import { rateLimitMiddleware, strictRateLimitMiddleware } from '../middleware/rate-limit.js';
 import { buildPageMeta, parsePagination } from '../services/pagination.js';
 import { logger } from '../lib/logger.js';
+import { DisputeStore } from '../services/dispute-store.js';
 import {
   defaultMarketCreationMonitor,
   MarketCreationMonitor,
@@ -617,12 +618,15 @@ export type MarketCreator = (req: CreateMarketRequest) => Promise<MarketSummary>
 
 export const defaultMarketSource = new InMemoryMarketSource();
 export const defaultTradeHistorySource = new UnconfiguredTradeHistorySource();
+export const defaultDisputeStore = new DisputeStore();
 
 export interface MarketsRouterOptions {
   /** Store backing the optional `Idempotency-Key` header on POST /. */
   idempotencyStore?: IdempotencyStore;
   /** Records failed on-chain creation attempts (#1664). */
   creationMonitor?: MarketCreationMonitor;
+  /** Indexed pool dispute status & history store (#1861). */
+  disputeStore?: DisputeStore;
 }
 
 function isTradeHistorySource(value: unknown): value is TradeHistorySource {
@@ -651,6 +655,7 @@ export function createMarketsRouter(
     store: routerOptions.idempotencyStore,
   });
   const creationMonitor = routerOptions.creationMonitor ?? defaultMarketCreationMonitor;
+  const disputeStore = routerOptions.disputeStore ?? defaultDisputeStore;
   router.use(rateLimitMiddleware);
 
   router.get('/:id/trades/export', async (req: Request, res: Response, next: NextFunction) => {
@@ -1013,6 +1018,68 @@ export function createMarketsRouter(
       res.json({
         success: true,
         data: { archivedCount, windowDays },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Pool detail with indexed dispute status & history (#1861).
+  router.get('/:id', async (req: Request, res: Response, next: NextFunction) => {
+    const parsedId = parseMarketId(req.params.id);
+    if (!parsedId.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'id must be a positive integer');
+      return;
+    }
+
+    try {
+      const market = source.get ? await source.get(parsedId.id) : null;
+      if (!market) {
+        sendError(res, 404, 'NOT_FOUND', `Market ${parsedId.id} not found`);
+        return;
+      }
+
+      const auth = authenticate(req);
+      if (market.status === 'cancelled' && auth.role !== 'Admin') {
+        sendError(res, 404, 'NOT_FOUND', `Market ${parsedId.id} not found`);
+        return;
+      }
+
+      const disputeSummary = disputeStore.getSummary(parsedId.id);
+      res.json({
+        success: true,
+        data: {
+          ...market,
+          ...disputeSummary,
+        },
+        timestamp: new Date().toISOString(),
+      });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.get('/:id/disputes', async (req: Request, res: Response, next: NextFunction) => {
+    const parsedId = parseMarketId(req.params.id);
+    if (!parsedId.ok) {
+      sendError(res, 400, 'VALIDATION_ERROR', 'id must be a positive integer');
+      return;
+    }
+
+    try {
+      const market = source.get ? await source.get(parsedId.id) : null;
+      if (!market) {
+        sendError(res, 404, 'NOT_FOUND', `Market ${parsedId.id} not found`);
+        return;
+      }
+
+      res.json({
+        success: true,
+        data: {
+          poolId: parsedId.id,
+          ...disputeStore.getSummary(parsedId.id),
+        },
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
