@@ -228,6 +228,15 @@ describe('POST /api/markets failure monitoring', () => {
     const res = await request(app).get('/api/markets/admin/creation-failures').set('x-api-key', ADMIN_KEY);
     expect(res.status).toBe(200);
     expect(res.body.data).toMatchObject({ threshold: 2, recentFailures: 2, totalFailures: 2, alerting: true });
+    expect(res.body.pagination).toMatchObject({ total: 2, limit: 20, offset: 0, count: 2, hasMore: false });
     expect(JSON.stringify(res.body)).not.toContain(SECRET_SEED);
+
+    sharedRateLimiter.reset();
+    const paged = await request(app)
+      .get('/api/markets/admin/creation-failures?limit=1&offset=1')
+      .set('x-api-key', ADMIN_KEY);
+    expect(paged.status).toBe(200);
+    expect(paged.body.data.recent).toHaveLength(1);
+    expect(paged.body.pagination).toMatchObject({ total: 2, limit: 1, offset: 1, count: 1, hasMore: false });
   });
 });

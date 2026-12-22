@@ -1,4 +1,5 @@
 import { logger } from '../lib/logger.js';
+import { RpcTimeoutError } from '../lib/rpc-errors.js';
 
 export interface IndexerLagSample {
   currentLedgerHeight: number | null;
@@ -66,9 +67,18 @@ function heightFrom(payload: unknown, keys: readonly string[]): number | null {
 
 async function fetchWithTimeout(url: string, init?: RequestInit): Promise<Response> {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, DEFAULT_TIMEOUT_MS);
   try {
     return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (timedOut || (err instanceof Error && (err.name === 'AbortError' || err.name === 'TimeoutError'))) {
+      throw new RpcTimeoutError('indexer_lag.fetch', DEFAULT_TIMEOUT_MS);
+    }
+    throw err;
   } finally {
     clearTimeout(timeout);
   }

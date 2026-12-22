@@ -5,6 +5,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { HealthServer } from "./health.js";
 import { observeRpcCall, renderRpcMetrics, resetRpcMetrics } from "./rpc-metrics.js";
+import { signCommand } from "./signed-command.js";
 import type { Poller } from "./poller.js";
 import type { PollerMetrics } from "./types.js";
 

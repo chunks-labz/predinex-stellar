@@ -41,6 +41,7 @@ endpoint documentation before assuming every optional field is present.
 | 500 | `INTERNAL_ERROR` | An unexpected server failure occurred. Retry cautiously; include the correlation ID in a support report. |
 | 501 | `NOT_IMPLEMENTED` | The requested capability is not configured or supported by the current source. Retrying unchanged will not resolve it. |
 | 503 | `TRADE_HISTORY_UNAVAILABLE` | Trade history is not available from a configured source. Retry after service recovery; do not treat this as an empty export. |
+| 504 | `RPC_TIMEOUT` | Upstream Stellar / Soroban RPC or indexer probe timed out before responding. Retry with bounded backoff. |
 
 `UNSUPPORTED_API_VERSION` is returned before the route handler. `NOT_FOUND`
 and `INTERNAL_ERROR` include a `correlationId` in the shared terminal
@@ -88,7 +89,8 @@ schema.
 ## Client handling
 
 - Treat the HTTP status as the transport-level outcome and `error.code` as the
-  stable application-level category.
+  stable application-level category (`RPC_TIMEOUT` always indicates a timed-out
+  upstream RPC call).
 - Do not parse `error.message` for control flow; wording can change.
 - Retry only transient conditions. Respect `Retry-After` for `429`; avoid
   automatically retrying non-idempotent writes unless an idempotency key is

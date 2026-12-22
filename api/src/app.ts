@@ -41,6 +41,7 @@ import { positionsRouter } from './routes/positions.js';
 import { createReferralRouter, defaultReferralService } from './routes/referral.js';
 import { reputationRouter } from './routes/reputation.js';
 import { simulationRouter } from './routes/simulation.js';
+import { webhooksRouter } from './routes/webhooks.js';
 import { rateLimitMiddleware, setDefaultTokenVerifier } from './middleware/rate-limit.js';
 import { sharedAuthValidator } from './middleware/auth.js';
 import { tracingMiddleware } from './middleware/tracing.js';
@@ -111,7 +112,16 @@ export function createApp(tradeHistorySource?: TradeHistorySource): Express {
   app.use(corsMiddleware);
 
   // 3. Request body parsing.
-  app.use(express.json({ limit: '1mb' }));
+  // Skip pre-parsing for webhook endpoints so HMAC signature verification inspects
+  // raw unparsed bytes before JSON.parse runs (#1761).
+  const jsonParser = express.json({ limit: '1mb' });
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    if (req.path.startsWith('/api/webhooks') || req.path.startsWith('/api/v1/webhooks')) {
+      next();
+      return;
+    }
+    jsonParser(req, res, next);
+  });
 
   // Opt-in OpenTelemetry request spans (see #1426); a no-op unless tracing is
   // enabled via OTEL_TRACING_ENABLED.
@@ -194,6 +204,7 @@ export function createApp(tradeHistorySource?: TradeHistorySource): Express {
   app.use('/api/referral', createReferralRouter(defaultReferralService));
   app.use('/api/reputation', reputationRouter);
   app.use('/api/simulation', simulationRouter);
+  app.use('/api/webhooks', webhooksRouter);
 
   app.use(apiNotFoundHandler);
   app.use(apiErrorHandler);

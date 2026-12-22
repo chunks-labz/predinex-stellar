@@ -43,9 +43,16 @@ async function simulateContractCall(
 ): Promise<unknown> {
   return withRetry(
     async () => {
-      const sourceAccount = await withRpcConcurrency(() => observeRpcCall("getAccount", () =>
-        server.getAccount(sourcePublicKey),
-      ));
+      const rpcTimeoutMs = config.rpcTimeoutMs ?? config.upstreamTimeoutMs ?? 15_000;
+      const sourceAccount = await withRpcConcurrency(() =>
+        observeRpcCall("getAccount", () =>
+          withRpcTimeout(
+            server.getAccount(sourcePublicKey),
+            `${functionName}.getAccount`,
+            rpcTimeoutMs,
+          ),
+        ),
+      );
 
       const contract = new Contract(contractId);
       const tx = new TransactionBuilder(sourceAccount, {
@@ -56,9 +63,15 @@ async function simulateContractCall(
         .setTimeout(SIMULATE_TIMEOUT_SECS)
         .build();
 
-      const result = await withRpcConcurrency(() => observeRpcCall("simulateTransaction", () =>
-        server.simulateTransaction(tx),
-      ));
+      const result = await withRpcConcurrency(() =>
+        observeRpcCall("simulateTransaction", () =>
+          withRpcTimeout(
+            server.simulateTransaction(tx),
+            `${functionName}.simulateTransaction`,
+            rpcTimeoutMs,
+          ),
+        ),
+      );
 
       if (rpc.Api.isSimulationError(result)) {
         throw new Error(
@@ -309,15 +322,25 @@ export class ContractClient {
    * `{ healthy: false, error }` if the RPC call fails or times out.
    */
   async checkRpcHealth(): Promise<
-    { healthy: true; latestLedger: number } | { healthy: false; error: string }
+    { healthy: true; latestLedger: number } | { healthy: false; error: string; errorCode?: string }
   > {
     try {
+      const rpcTimeoutMs =
+        this.config.rpcTimeoutMs ?? this.config.upstreamTimeoutMs ?? 15_000;
       const health = await observeRpcCall("getHealth", () =>
-        this.server.getHealth(),
+        withRpcTimeout(this.server.getHealth(), "getHealth", rpcTimeoutMs),
       );
       return { healthy: true, latestLedger: health.latestLedger };
     } catch (err) {
-      return { healthy: false, error: String(err) };
+      const errorCode =
+        err && typeof err === "object" && "code" in err && typeof err.code === "string"
+          ? err.code
+          : undefined;
+      return {
+        healthy: false,
+        error: String(err),
+        ...(errorCode ? { errorCode } : {}),
+      };
     }
   }
 
