@@ -21,6 +21,17 @@ This page is the single source of truth for wallet, network, and migration suppo
 | Stellar Testnet | Supported | Exposed in AppKit as `stellar:testnet`. |
 | Devnet | Unsupported for the product runtime | Present in low-level helper code only; `NEXT_PUBLIC_NETWORK` does not accept `devnet`. |
 
+## Wallet Connection Prerequisites
+
+The current web UI connects through WalletConnect; it does not expose a direct Freighter adapter. Use a Stellar-compatible wallet that supports WalletConnect (Freighter may be used through that route), then:
+
+1. Choose Stellar Mainnet or Testnet to match the app's configured network.
+2. Make sure the connected account is on that network and holds the asset accepted by the pool.
+3. Keep enough native Stellar asset in the account to pay network transaction fees.
+4. Approve the connection and sign each transaction in the wallet. A connection alone does not authorize or submit bets and claims.
+
+The required pool asset can differ by market. Check the market details before funding the account; do not assume that holding XLM alone is sufficient for a bet.
+
 ## Migration Status
 
 The frontend is still mid-migration from the older Stacks-oriented implementation to the Stellar/Soroban product surface.

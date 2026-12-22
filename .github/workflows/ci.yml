@@ -28,7 +28,7 @@ jobs:
           --health-cmd "pg_isready -U postgres -d predinex_ci"
           --health-interval 5s --health-timeout 5s --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       # Exercises the gate itself against throwaway databases: missing or
       # empty rollbacks, irreversible markers, incomplete rollbacks (#1663).
       - name: Test the rollback dry-run script
@@ -40,16 +40,42 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/predinex_ci
         run: bash scripts/verify-migrations.sh
 
+  backup-restore-drill:
+    name: Backup Restore Drill Gate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: predinex_drill
+        ports: [5432:5432]
+        options: >-
+          --health-cmd "pg_isready -U postgres -d predinex_drill"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test the backup restore drill script
+        env:
+          PREDINEX_TEST_DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+        run: python3 -m unittest discover -s scripts/tests -p 'test_backup_restore_drill.py' -v
+      - name: Restore latest fixture backup and verify schema & representative rows
+        env:
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/predinex_drill
+        run: bash scripts/drill-backup-restore.sh
+
   lint-and-format:
     name: Lint & Format Gate
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1
         with:
           toolchain: "1.87.0"
           components: rustfmt, clippy
@@ -66,7 +92,7 @@ jobs:
         run: cargo clippy --workspace -- -D warnings
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'npm'
@@ -111,6 +137,14 @@ jobs:
       - name: Test post-deployment health check
         working-directory: .
         run: python3 -m unittest discover -s scripts/tests -p 'test_check_deployment_health.py' -v
+
+      - name: Test API integration examples
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -p 'test_api_examples.py' -v
+
+      - name: Test graceful shutdown smoke check
+        working-directory: .
+        run: python3 -m unittest discover -s scripts/tests -p 'test_check_graceful_shutdown.py' -v
 
       - name: Verify security disclosure policy
         # The policy used to advertise a mailbox on a domain that no longer
@@ -214,10 +248,10 @@ jobs:
       run:
         working-directory: ./web
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'npm'
@@ -237,7 +271,7 @@ jobs:
 
       - name: Upload Playwright test artifacts
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-report-${{ github.run_id }}
           path: ./web/.playwright-report
@@ -279,10 +313,10 @@ jobs:
       run:
         working-directory: ./api
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'npm'
@@ -312,10 +346,10 @@ jobs:
       run:
         working-directory: ./oracle
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'npm'
@@ -342,10 +376,10 @@ jobs:
       run:
         working-directory: ./packages/widget
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: 'npm'
@@ -492,7 +526,7 @@ jobs:
         run: python3 scripts/verify-module-declarations.py contracts/pool
       - name: Cache stellar-cli
         id: stellar-cli-cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ~/.cargo/bin/stellar
           key: stellar-cli-v22-${{ runner.os }}

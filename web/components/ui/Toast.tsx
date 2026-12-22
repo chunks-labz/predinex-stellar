@@ -1,6 +1,7 @@
 /**
  * Enhanced Toast Notification Component
  * Issue #1533: Improve prediction market UX - iteration 3
+ * Issue #1787: Announce transaction errors to screen readers
  */
 
 import React, { useEffect } from 'react';
@@ -46,12 +47,19 @@ export const Toast: React.FC<ToastProps> = ({
     info: 'ℹ',
   };
 
+  // #1787 — Error toasts must interrupt screen readers immediately (assertive).
+  // All other toasts use the polite default so they don't cut off ongoing
+  // speech. aria-atomic ensures the entire message is read as one unit.
+  const isError = type === 'error';
+
   return (
     <div
       className={`${typeStyles[type]} border rounded-lg shadow-lg p-4 flex items-center gap-3 animate-slide-in-right max-w-md`}
       role="alert"
+      aria-live={isError ? 'assertive' : 'polite'}
+      aria-atomic="true"
     >
-      <span className="text-2xl flex-shrink-0">{icons[type]}</span>
+      <span className="text-2xl flex-shrink-0" aria-hidden="true">{icons[type]}</span>
       <p className="flex-1 text-sm font-medium">{message}</p>
       {action && (
         <button

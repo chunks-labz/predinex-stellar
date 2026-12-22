@@ -8,7 +8,11 @@ vi.mock('../../app/lib/runtime-config', () => ({
 }));
 
 import { getRuntimeConfig } from '../../app/lib/runtime-config';
-import { POST, __resetWebhookDedupeForTests } from '../../app/api/webhooks/notify/route';
+import {
+  MAX_WEBHOOK_BODY_BYTES,
+  POST,
+  __resetWebhookDedupeForTests,
+} from '../../app/api/webhooks/notify/route';
 
 const DESTINATION = 'https://receiver.example/hooks/predinex';
 
@@ -206,6 +210,43 @@ describe('POST /api/webhooks/notify', () => {
     );
 
     expect(response.status).toBe(400);
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects payloads whose body exceeds MAX_WEBHOOK_BODY_BYTES with 413', async () => {
+    const oversized = JSON.stringify(
+      eventBody({ data: { padding: 'x'.repeat(MAX_WEBHOOK_BODY_BYTES + 1) } })
+    );
+
+    const response = await POST(
+      new Request('http://localhost/api/webhooks/notify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: oversized,
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect(await response.json()).toEqual({
+      error: 'payload_too_large',
+      maxBytes: MAX_WEBHOOK_BODY_BYTES,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('rejects requests with a Content-Length header above MAX_WEBHOOK_BODY_BYTES', async () => {
+    const response = await POST(
+      new Request('http://localhost/api/webhooks/notify', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(MAX_WEBHOOK_BODY_BYTES + 100),
+        },
+        body: JSON.stringify(eventBody()),
+      })
+    );
+
+    expect(response.status).toBe(413);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

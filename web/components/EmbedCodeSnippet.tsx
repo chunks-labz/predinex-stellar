@@ -3,28 +3,11 @@
 // Drop this on the pool detail page alongside the existing pool UI.
 'use client';
 import { useState } from 'react';
+import { escapeHtml } from '@/lib/sanitize';
 
 interface Props {
   poolId: string;
   baseUrl?: string;
-}
-
-const HTML_ENTITIES: Record<string, string> = {
-  '&': '&amp;',
-  '<': '&lt;',
-  '>': '&gt;',
-  '"': '&quot;',
-  "'": '&#39;',
-};
-
-/**
- * Escapes a value for safe interpolation into a double-quoted HTML attribute.
- * Without this a `baseUrl` containing `"` or `>` could close the `src`
- * attribute — or the `<iframe>` tag itself — and inject arbitrary markup into
- * whatever page pastes the generated snippet.
- */
-function escapeHtmlAttribute(value: string): string {
-  return value.replace(/[&<>"']/g, (char) => HTML_ENTITIES[char]);
 }
 
 /**
@@ -57,7 +40,7 @@ function sanitizeBaseUrl(rawBaseUrl: string): string {
 export function EmbedCodeSnippet({ poolId, baseUrl = '' }: Props) {
   const [copied, setCopied] = useState(false);
   const embedUrl = `${sanitizeBaseUrl(baseUrl)}/embed/pool/${encodeURIComponent(poolId)}?primary=%236366f1&bg=%23ffffff&text=%23111827&fontSize=14`;
-  const code = `<iframe\n  src="${escapeHtmlAttribute(embedUrl)}"\n  style="border:0;width:100%;max-width:420px;height:500px"\n  loading="lazy"\n  referrerpolicy="no-referrer-when-downgrade"\n></iframe>`;
+  const code = `<iframe\n  src="${escapeHtml(embedUrl)}"\n  style="border:0;width:100%;max-width:420px;height:500px"\n  loading="lazy"\n  referrerpolicy="no-referrer-when-downgrade"\n></iframe>`;
 
   const copy = async () => {
     await navigator.clipboard.writeText(code);

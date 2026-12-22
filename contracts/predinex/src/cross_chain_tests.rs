@@ -8,6 +8,7 @@
 //!  - bridge timeout enforcement
 //!  - config: bridge timeout and dispute window
 //!  - source pool must be settled, and the mirror must match its outcome (#1250)
+//!  - oracle staleness blocks mirror settlement (#1741)
 //!  - view functions for mirror and unified ID
 
 #![cfg(test)]
@@ -400,4 +401,45 @@ fn test_settle_mirror_with_mismatched_outcome_rejected() {
     let mirror = ctx.client.get_pool_mirror(&pool_id).unwrap();
     assert!(mirror.is_settled);
     assert_eq!(mirror.winning_outcome, Some(1));
+}
+
+/// #1741 — Mirror settlement is a market resolution and must respect the
+/// oracle staleness gate. With a staleness threshold configured and the source
+/// pool's last `update_twap` older than that threshold, the bridge must not be
+/// able to finalize the mirror; refreshing the oracle unblocks it.
+#[test]
+fn test_settle_mirror_from_source_rejects_stale_oracle() {
+    let ctx = CrossChainCtx::new();
+    let pool_id = ctx.create_settled_pool(0);
+    let bridge = Address::generate(&ctx.env);
+
+    ctx.client.create_pool_mirror(
+        &ctx.admin,
+        &pool_id,
+        &ChainId::Stellar,
+        &ChainId::Ethereum,
+        &bridge,
+    );
+
+    // Configure a 300 s staleness window, then age the feed past it.
+    ctx.client
+        .set_stale_oracle_threshold(&ctx.admin, &300u64);
+    ctx.env.ledger().with_mut(|l| l.timestamp += 301);
+
+    assert_eq!(ctx.client.is_oracle_fresh(&pool_id), false);
+    let result = ctx
+        .client
+        .try_settle_mirror_from_source(&ctx.admin, &pool_id, &0);
+    assert_eq!(result, Err(Ok(ContractError::StaleOraclePrice)));
+    assert!(!ctx.client.get_pool_mirror(&pool_id).unwrap().is_settled);
+
+    // Refreshing the oracle feed clears the staleness gate and the mirror
+    // settles to the source's outcome.
+    ctx.client.update_twap(&pool_id);
+    assert_eq!(ctx.client.is_oracle_fresh(&pool_id), true);
+    ctx.client
+        .settle_mirror_from_source(&ctx.admin, &pool_id, &0);
+    let mirror = ctx.client.get_pool_mirror(&pool_id).unwrap();
+    assert!(mirror.is_settled);
+    assert_eq!(mirror.winning_outcome, Some(0));
 }

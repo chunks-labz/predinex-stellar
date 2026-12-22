@@ -10,12 +10,32 @@ export enum LogLevel {
   ERROR = 'ERROR',
 }
 
+export interface RequestCorrelationMetadata {
+  correlationId: string;
+  requestId?: string;
+}
+
 interface LogEntry {
   timestamp: string;
   level: LogLevel;
   message: string;
   context?: string;
+  correlationId?: string;
+  requestId?: string;
   data?: unknown;
+}
+
+type CorrelationProvider = () => RequestCorrelationMetadata | undefined;
+
+const GLOBAL_CORRELATION_KEY = '__predinexWebCorrelationProvider';
+
+export function registerCorrelationProvider(provider: CorrelationProvider): void {
+  (globalThis as Record<string, unknown>)[GLOBAL_CORRELATION_KEY] = provider;
+}
+
+function activeCorrelation(): RequestCorrelationMetadata | undefined {
+  const provider = (globalThis as Record<string, unknown>)[GLOBAL_CORRELATION_KEY];
+  return typeof provider === 'function' ? (provider as CorrelationProvider)() : undefined;
 }
 
 class Logger {
@@ -43,11 +63,18 @@ class Logger {
   }
 
   private log(level: LogLevel, message: string, context?: string, data?: unknown): void {
+    const correlation = activeCorrelation();
     const entry: LogEntry = {
       timestamp: new Date().toISOString(),
       level,
       message,
       context,
+      ...(correlation
+        ? {
+            correlationId: correlation.correlationId,
+            ...(correlation.requestId ? { requestId: correlation.requestId } : {}),
+          }
+        : {}),
       data,
     };
 
@@ -58,11 +85,12 @@ class Logger {
       this.logs = this.logs.slice(-this.maxLogs);
     }
 
-    // Console output in development
-    if (this.isDevelopment) {
+    // Console output in development or correlated server logs
+    if (this.isDevelopment || correlation) {
+      const corrPrefix = correlation ? `[correlationId=${correlation.correlationId}] ` : '';
       const prefix = context ? `[${context}]` : '';
       const logFn = this.getConsoleFn(level);
-      logFn(`${prefix} ${message}`, data);
+      logFn(`${corrPrefix}${prefix} ${message}`.trim(), data);
     }
   }
 

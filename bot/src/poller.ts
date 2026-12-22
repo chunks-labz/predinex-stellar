@@ -50,7 +50,7 @@ import { injectWorkerTraceHeaders, withWorkerSpan } from "./tracing.js";
 import { notify } from "./webhook.js";
 import { fetchOracleWithRetry } from "./oracle-client.js";
 import { getUpstreamTimeoutMetrics } from "./upstream-metrics.js";
-import { recordCapUtilisation } from "./cap-metrics.js";
+import { DisputeSlaMonitor, runDisputeSlaCheck } from "./dispute-sla-monitor.js";
 
 // ─── Oracle hook ─────────────────────────────────────────────────────────────
 
@@ -304,6 +304,8 @@ export class Poller {
   private readonly executor: Executor;
   private readonly config: BotConfig;
   private running = false;
+  /** True while a settlement cycle is executing; prevents overlapping jobs. */
+  private cycleInProgress = false;
   private cycleCount = 0;
   private _sleepTimer: ReturnType<typeof setTimeout> | null = null;
   /** Unique instance identifier for multi-instance debugging */
@@ -324,11 +326,15 @@ export class Poller {
   private pendingPoolsCount = 0;
   /** AbortController for interrupting in-flight operations on shutdown */
   private abortController: AbortController | null = null;
+  private readonly disputeSlaMonitor: DisputeSlaMonitor | null;
 
   constructor(config: BotConfig) {
     this.config = config;
     this.client = new ContractClient(config);
     this.executor = new Executor(config);
+    this.disputeSlaMonitor = config.disputeSlaEnabled
+      ? new DisputeSlaMonitor({ thresholdSeconds: config.disputeSlaSeconds })
+      : null;
     // Generate a short instance ID from the bot's public key for logging
     this.instanceId = config.botPublicKey.slice(0, 10);
   }
@@ -341,8 +347,37 @@ export class Poller {
     traceContext?: Record<string, string | string[] | undefined>,
   ): Promise<CycleSummary> {
     const cycleStart = Date.now();
+
+    if (this.cycleInProgress) {
+      logger.warn("Settlement cycle already in progress — skipping duplicate job", {
+        instance: this.instanceId,
+        cycle: this.cycleCount,
+      });
+      return {
+        cycleStartTs: cycleStart,
+        poolsScanned: 0,
+        poolsExpiredUnsettled: 0,
+        settlementsAttempted: 0,
+        settlementsSucceeded: 0,
+        settlementsFailed: 0,
+        durationMs: 0,
+      };
+    }
+
+    this.cycleInProgress = true;
     this.cycleCount++;
 
+    try {
+      return await this.executeCycle(cycleStart, traceContext);
+    } finally {
+      this.cycleInProgress = false;
+    }
+  }
+
+  private executeCycle(
+    cycleStart: number,
+    traceContext?: Record<string, string | string[] | undefined>,
+  ): Promise<CycleSummary> {
     return withWorkerSpan(
       "worker.job.settlement_cycle",
       async () => {
@@ -386,30 +421,27 @@ export class Poller {
         cycle: this.cycleCount,
       });
 
-      // ── Stake-cap utilisation recording (#1890) ──────────────────────────
-      // Record utilisation for every scanned pool that has a stake cap set so
-      // the /metrics endpoint can expose cap fill ratios to Prometheus.  Also
-      // emit structured log lines for near-cap (≥90%) and full-cap (100%)
-      // conditions so ops teams can grep or alert on them directly.
-      for (const { poolId, pool } of expired) {
-        const capStroops = await this.client.getPoolPositionCap(poolId).catch(() => 0n);
-        if (capStroops <= 0n) continue;
-        const totalStaked = (pool.total_a ?? 0n) + (pool.total_b ?? 0n);
-        recordCapUtilisation({ poolId, cap: capStroops, totalStaked });
-        const utilisationPct = Number(totalStaked) / Number(capStroops);
-        if (utilisationPct >= 1.0) {
-          logger.warn("stake_cap_full", {
-            poolId,
-            cap: capStroops.toString(),
-            totalStaked: totalStaked.toString(),
-            utilisationPct: utilisationPct.toFixed(4),
+      // ── Dispute SLA monitor (non-blocking for settlement cycle) ────────
+      if (this.disputeSlaMonitor) {
+        try {
+          const breaches = await runDisputeSlaCheck({
+            config: this.config,
+            getPoolCount: () => this.client.getPoolCount(),
+            getPoolsBatch: (startId, count) => this.client.getPoolsBatch(startId, count),
+            monitor: this.disputeSlaMonitor,
           });
-        } else if (utilisationPct >= 0.9) {
-          logger.warn("stake_cap_near", {
-            poolId,
-            cap: capStroops.toString(),
-            totalStaked: totalStaked.toString(),
-            utilisationPct: utilisationPct.toFixed(4),
+          if (breaches.length > 0) {
+            logger.warn("disputed_pool_sla_breaches_detected", {
+              alert: "disputed_pool_sla_breach",
+              count: breaches.length,
+              poolIds: breaches.map((b) => b.poolId),
+              thresholdSeconds: this.config.disputeSlaSeconds,
+            });
+          }
+        } catch (err) {
+          logger.warn("dispute_sla_check_failed", {
+            error: String(err),
+            cycle: this.cycleCount,
           });
         }
       }
@@ -485,6 +517,16 @@ export class Poller {
       settlementsFailed = results.filter((r) => !r.success).length;
       this.errorCount += settlementsFailed;
       this.pendingPoolsCount = poolsExpiredUnsettled - settlementsSucceeded;
+
+      if (settlementsFailed > 0) {
+        logger.error("settlement_job_failed", {
+          cycle: this.cycleCount,
+          settlementsFailed,
+          failedPools: results
+            .filter((result) => !result.success)
+            .map(({ poolId, error }) => ({ poolId, error })),
+        });
+      }
 
       // ── Step 4: track persistent failures ───────────────────────────────
       for (const result of results) {

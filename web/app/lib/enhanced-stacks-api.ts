@@ -19,6 +19,24 @@ const MARKET_DISCOVERY_RETRY: RetryOptions = {
 
 let didLogMarketDiscoveryNetwork = false;
 
+function isDeprecatedPool(raw: Record<string, unknown> | null | undefined): boolean {
+  const status = raw?.status;
+  const tag =
+    typeof status === 'string'
+      ? status
+      : status && typeof status === 'object' && 'tag' in status
+        ? String((status as { tag?: unknown }).tag)
+        : undefined;
+  return (
+    raw?.deprecated === true ||
+    raw?.archived === true ||
+    tag === 'Voided' ||
+    tag === 'Cancelled' ||
+    tag === 'Archived' ||
+    tag === 'Deprecated'
+  );
+}
+
 function getStacksNetwork(): StacksNetwork {
   const { network } = getRuntimeConfig();
   return network === 'testnet' ? STACKS_TESTNET : STACKS_MAINNET;
@@ -121,6 +139,7 @@ export async function getEnhancedPool(poolId: number): Promise<PoolData | null> 
       assetType: typeof value['asset-type'] === 'string' ? value['asset-type'] : undefined,
       disputed: Boolean(value.disputed ?? value['is-disputed'] ?? false),
       frozen: Boolean(value.frozen ?? value['is-frozen'] ?? value.status === 'Frozen'),
+      deprecated: isDeprecatedPool(value),
     };
   } catch (e) {
     log.error(`Failed to fetch pool ${poolId} after retries`, e);
@@ -190,6 +209,7 @@ export async function getPoolsBatch(startId: number, count: number): Promise<Poo
           assetType: typeof poolData['asset-type'] === 'string' ? poolData['asset-type'] : undefined,
           disputed: Boolean(poolData.disputed ?? poolData['is-disputed'] ?? false),
           frozen: Boolean(poolData.frozen ?? poolData['is-frozen'] ?? poolData.status === 'Frozen'),
+          deprecated: isDeprecatedPool(poolData),
         });
       }
     }

@@ -8,6 +8,7 @@ import { useWallet } from '@/components/WalletAdapterProvider';
 import { useNetworkMismatch } from '@/lib/hooks/useNetworkMismatch';
 import { Loader2, AlertCircle, CheckCircle, TrendingUp, Users, RefreshCw } from 'lucide-react';
 import { formatDisplayAddress } from '../lib/address-display';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 import { getMarkets } from '../lib/soroban-read-api';
 import type { Pool } from '../lib/market-types';
 
@@ -161,7 +162,7 @@ export default function PoolIntegration() {
                   <div className="flex justify-between items-start">
                     <div className="flex-1">
                       <h3 className="text-xl font-bold mb-1">{pool.title}</h3>
-                      <p className="text-sm text-muted-foreground">{pool.description}</p>
+                      <p className="text-sm text-muted-foreground">{sanitizeDisplayText(pool.description)}</p>
                     </div>
                     <div className="text-right">
                       <span className={`px-3 py-1 rounded-full text-xs font-bold ${pool.settled

@@ -36,7 +36,7 @@ import { createHash } from "node:crypto";
 import type { Poller } from "./poller.js";
 import { logger } from "./logger.js";
 import { renderRpcMetrics } from "./rpc-metrics.js";
-import { renderCapMetrics } from "./cap-metrics.js";
+import { withWorkerSpan } from "./tracing.js";
 
 function sendJson(res: http.ServerResponse, statusCode: number, body: unknown): void {
   const payload = JSON.stringify(body);
@@ -121,9 +121,16 @@ export class HealthServer {
     res: http.ServerResponse,
   ): Promise<void> {
     const url = new URL(req.url ?? "/", `http://localhost:${this.port}`);
+    const startedAt = Date.now();
 
-    try {
-      switch (url.pathname) {
+    await withWorkerSpan(
+      "bot.http_request",
+      async (spanCtx) => {
+        res.setHeader("X-Correlation-ID", spanCtx.correlationId);
+        res.setHeader("X-Request-ID", spanCtx.correlationId);
+
+        try {
+          switch (url.pathname) {
         // ── Liveness ───────────────────────────────────────────────────────
         // /healthz is the canonical Kubernetes liveness path (#1429).
         // /health/live is kept for backwards compatibility.
@@ -183,7 +190,7 @@ export class HealthServer {
           return;
 
         case "/metrics": {
-          const payload = renderRpcMetrics() + renderCapMetrics();
+          const payload = renderRpcMetrics();
           res.writeHead(200, {
             "content-type": "text/plain; version=0.0.4; charset=utf-8",
             "content-length": Buffer.byteLength(payload),
@@ -198,14 +205,27 @@ export class HealthServer {
             error: "Unknown endpoint. Supported: GET /health, GET /healthz, GET /readyz, GET /health/metrics, POST /command",
           });
           return;
-      }
-    } catch (err) {
-      logger.error("Health check request failed", {
-        path: url.pathname,
-        error: String(err),
-      });
-      sendJson(res, 500, { status: "error", error: "Internal server error" });
-    }
+          }
+        } catch (err) {
+          logger.error("Health check request failed", {
+            path: url.pathname,
+            error: String(err),
+          });
+          sendJson(res, 500, { status: "error", error: "Internal server error" });
+        } finally {
+          logger.info("health_http_request", {
+            method: req.method ?? "GET",
+            path: url.pathname,
+            statusCode: res.statusCode,
+            durationMs: Date.now() - startedAt,
+          });
+        }
+      },
+      {
+        parentContext: req.headers,
+        attributes: { "http.method": req.method ?? "GET", "url.path": url.pathname },
+      },
+    );
   }
 
   private assertMethod(req: http.IncomingMessage, res: http.ServerResponse, allowed: string[]): void {

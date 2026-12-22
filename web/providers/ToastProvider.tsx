@@ -41,9 +41,33 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((toast) => toast.id !== id));
   }, []);
 
+  // #1787 — The most recent error message, extracted so it can be injected
+  // into a persistent aria-live="assertive" region. A persistent node is
+  // important: some screen readers silently ignore content added to a live
+  // region that was itself just mounted, so the region must already be in the
+  // DOM before any announcement is made.
+  const latestErrorMessage = toasts.findLast((t) => t.type === "error")?.message ?? "";
+
   return (
     <ToastContext.Provider value={{ showToast, updateToast, removeToast }}>
       {children}
+
+      {/*
+       * #1787 — Persistent assertive live region for transaction errors.
+       * This node is always in the DOM (never conditionally rendered out) so
+       * screen readers register it on page load and reliably announce updates.
+       * It is visually hidden; the visible Toast components remain the
+       * primary UI affordance.
+       */}
+      <div
+        role="alert"
+        aria-live="assertive"
+        aria-atomic="true"
+        className="sr-only"
+      >
+        {latestErrorMessage}
+      </div>
+
       {/*
        * #458 a11y: aria-live region for screen reader announcements.
        * Individual Toast components also carry role/aria-live for

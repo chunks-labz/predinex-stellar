@@ -16,6 +16,7 @@ import Navbar from '@/components/Navbar';
 import RouteErrorBoundary from '@/components/RouteErrorBoundary';
 import EmptyState from '@/components/EmptyState';
 import MarketCardSkeleton from '@/components/MarketCardSkeleton';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 import type { ProcessedMarket } from '@/app/lib/market-types';
 import { readMarketListCache, warmMarketListCache } from '@/app/lib/market-list-cache';
 import {
@@ -60,7 +61,7 @@ function PoolCard({ pool }: { pool: PoolLike }) {
           {status}
         </span>
       </div>
-      <p className="line-clamp-2 text-sm text-muted-foreground">{pool.description}</p>
+      <p className="line-clamp-2 text-sm text-muted-foreground">{sanitizeDisplayText(pool.description)}</p>
     </Link>
   );
 }
