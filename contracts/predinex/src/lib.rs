@@ -47,6 +47,7 @@ mod pause_guard_tests;
 mod pause_guard_mutation_tests;
 mod pause_tests;
 mod pool_categories_tests;
+mod pool_stake_cap_tests;
 mod protocol_fee_tests;
 mod resolver_tests;
 mod settlement_tests;
@@ -1392,6 +1393,17 @@ pub enum DataKey {
     PoolChallenges(u32),
     /// Accepted (round, reporter) for the pool's oracle-driven settlement.
     OracleReport(u32),
+    /// #1679 — Per-pool per-user exposure cap in raw base-token units. `0` disables the cap.
+    PoolPositionCap(u32),
+    /// #1444 — Configurable maximum age, in seconds, of the last oracle update
+    /// accepted at settlement. `0` disables the check.
+    StaleOracleThresholdSecs,
+    /// #1444 — Ledger timestamp of the last oracle/TWAP refresh for a pool.
+    OracleLastUpdated(u32),
+    /// Monotonic sequence for the admin audit log.
+    AuditSeq,
+    /// A single admin-action audit record.
+    AuditRecord(u64),
 }
 
 // #189 — TTL bump policy for persistent storage entries.
@@ -1745,6 +1757,13 @@ pub enum ContractError {
     DuplicateMarketId = 104,
     /// #1753 — Oracle price feed reported decimals that are not supported.
     UnsupportedOracleDecimals = 105,
+    /// #1444 — Operation was attempted with an oracle price older than the
+    /// configured maximum age.
+    StaleOraclePrice = 106,
+    /// #1705 — Batch settlement request repeated a pool ID.
+    DuplicateSettlementRequest = 107,
+    /// #1680 — Pool close time (`expiry`) has not yet been reached.
+    MarketStillOpen = 108,
 }
 
 /// #176 — Settlement source tag indicating who initiated pool settlement.
