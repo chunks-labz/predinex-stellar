@@ -73,6 +73,7 @@ describe('Market lifecycle flow: create → wager → resolve → list (Issue #1
     const created = await stage('create', async () => {
       const res = await request(app)
         .post('/api/markets')
+        .set('Idempotency-Key', 'flow-create-1')
         .send({ title: 'Will it rain tomorrow?', outcomes: ['Yes', 'No'], closeTime });
       expect(res.status).toBe(201);
       expect(res.body.data).toMatchObject({ id: 1, status: 'open', totalVolume: '0', expiry: closeTime });
@@ -102,6 +103,7 @@ describe('Market lifecycle flow: create → wager → resolve → list (Issue #1
     await stage('create (invalid)', async () => {
       const res = await request(app)
         .post('/api/markets')
+        .set('Idempotency-Key', 'flow-invalid-1')
         .send({ title: '', outcomes: ['Yes'], closeTime: 1 });
       expect(res.status).toBe(400);
     });
