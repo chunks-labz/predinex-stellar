@@ -200,16 +200,33 @@ export function validateBetAmount(amount: number): { valid: boolean; error?: str
 
 /**
  * Validate Stellar address format
- * @param address Stellar address (G... strkey)
+ * @param address Stellar address (G... or C... strkey)
  * @returns Validation result
  */
 export function validateStellarAddress(address: string): { valid: boolean; error?: string } {
-  if (!address) {
+  if (typeof address !== 'string' || address.trim().length === 0) {
     return { valid: false, error: 'Address is required' };
   }
+  const trimmed = address.trim();
   // Stellar strkeys use base32 characters A-Z and 2-7.
-  if (!address.match(/^[GC][A-Z2-7]{55}$/)) {
+  if (!/^[GC][A-Z2-7]{55}$/.test(trimmed)) {
     return { valid: false, error: 'Invalid Stellar address format' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Validate Stellar wallet public key address format (G... strkey).
+ * @param address Stellar account public key
+ * @returns Validation result
+ */
+export function validateWalletAddress(address: string): { valid: boolean; error?: string } {
+  if (typeof address !== 'string' || address.trim().length === 0) {
+    return { valid: false, error: 'Wallet address is required' };
+  }
+  const trimmed = address.trim();
+  if (!/^G[A-Z2-7]{55}$/.test(trimmed)) {
+    return { valid: false, error: 'Invalid Stellar wallet address format' };
   }
   return { valid: true };
 }

@@ -5,18 +5,21 @@ const log = createScopedLogger('PoolDetailPage');
 import Link from "next/link";
 import { use, useEffect, useState, useCallback, useRef } from "react";
 import { useWallet } from '@/components/WalletAdapterProvider';
+import { useVisibilityAwarePolling } from '../../lib/hooks/useVisibilityAwarePolling';
 import { predinexReadApi } from "../../lib/adapters/predinex-read-api";
 import type { Pool } from "../../lib/adapters/types";
 import type { PoolExtendedMetadata } from "../../lib/soroban-read-api";
 import Navbar from '@/components/Navbar';
 import CountdownTimer from '@/components/CountdownTimer';
 import { secondsUntil } from "../../lib/countdown-utils";
-import { stroopsToUnits, TOKEN_SYMBOL } from "../../lib/formatting";
+import { formatPayout, formatTokenUnits, stroopsToUnits } from "../../lib/formatting";
+import OddsChart from '@/components/OddsChart';
 import ClaimWinningsButton from "../../../components/ClaimWinningsButton";
 import PoolExportButton from "../../../components/PoolExportButton";
 import StakeForm from "../../components/StakeForm";
 import { AlertCircle, RefreshCw, Users, TrendingUp, Clock, Wallet, ExternalLink, Printer } from "lucide-react";
 import { TruncatedAddress } from "../../../components/TruncatedAddress";
+import { sanitizeDisplayText } from '@/lib/sanitize';
 
 function LoadingSkeleton() {
     return (
@@ -135,22 +138,21 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
 
 
     // Auto-refresh every 10 seconds and announce updates to screen readers.
-    useEffect(() => {
-        const interval = setInterval(async () => {
-            try {
-                await fetchPool();
-                await fetchUserBet();
-                // Announce the update to screen readers
-                const liveRegion = document.getElementById('live-pool-update');
-                if (liveRegion) {
-                    liveRegion.textContent = 'Pool updated';
-                }
-            } catch (e) {
-                log.error('Auto-refresh failed:', e);
+    // Paused while the tab is hidden; resumes with an immediate poll on return.
+    const autoRefresh = useCallback(async () => {
+        try {
+            await fetchPool();
+            await fetchUserBet();
+            const liveRegion = document.getElementById('live-pool-update');
+            if (liveRegion) {
+                liveRegion.textContent = 'Pool updated';
             }
-        }, 10_000);
-        return () => clearInterval(interval);
+        } catch (e) {
+            log.error('Auto-refresh failed:', e);
+        }
     }, [fetchPool, fetchUserBet]);
+
+    useVisibilityAwarePolling(autoRefresh, 10_000, { immediate: false });
 
     // Loading skeleton.
     if (isLoading) return <LoadingSkeleton />;
@@ -213,8 +215,8 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
     }
 
     const totalVolume = pool.totalA + pool.totalB;
-    const oddsA = totalVolume > 0 ? ((pool.totalA / totalVolume) * 100).toFixed(1) : '50.0';
-    const oddsB = totalVolume > 0 ? ((pool.totalB / totalVolume) * 100).toFixed(1) : '50.0';
+    const oddsAValue = totalVolume > 0 ? (pool.totalA / totalVolume) * 100 : 50;
+    const oddsBValue = totalVolume > 0 ? (pool.totalB / totalVolume) * 100 : 50;
 
     const userHasPosition = userBet && (userBet.amountA > 0 || userBet.amountB > 0);
     const userWonBet = pool.settled && userBet &&
@@ -245,17 +247,19 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                     <div className="flex justify-between items-start mb-6">
                         <div>
                             <h1 className="text-3xl font-bold">{pool.title}</h1>
-                            <p className="text-muted-foreground mt-1">{pool.description}</p>
+                            <p className="text-muted-foreground mt-1">{sanitizeDisplayText(pool.description)}</p>
                         </div>
                         <div className="flex items-center gap-2 flex-shrink-0">
                             <span className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap ${
-                                pool.settled ? 'bg-zinc-800 text-zinc-400'
+                                pool.status === 'deprecated' ? 'bg-amber-500/10 text-amber-500'
+                                    : pool.settled ? 'bg-zinc-800 text-zinc-400'
                                     : pool.status === 'expired' ? 'bg-yellow-500/10 text-yellow-500'
                                     : pool.status === 'frozen' ? 'bg-blue-500/10 text-blue-500'
                                     : pool.status === 'disputed' ? 'bg-orange-500/10 text-orange-500'
                                     : 'bg-green-500/10 text-green-500'
                             }`}>
-                                {pool.settled ? 'Settled'
+                                {pool.status === 'deprecated' ? 'Deprecated'
+                                    : pool.settled ? 'Settled'
                                     : pool.status === 'expired' ? 'Expired'
                                     : pool.status === 'frozen' ? 'Frozen'
                                     : pool.status === 'disputed' ? 'Disputed'
@@ -276,7 +280,7 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                         <div className="bg-muted/50 p-4 rounded-lg text-center">
                             <TrendingUp className="w-5 h-5 mx-auto mb-2 text-primary" />
                             <p className="text-sm text-muted-foreground">Total Volume</p>
-                            <p className="font-bold">{stroopsToUnits(totalVolume).toLocaleString()} {TOKEN_SYMBOL}</p>
+                            <p className="font-bold">{formatTokenUnits(stroopsToUnits(totalVolume))}</p>
                         </div>
                         <div className="bg-muted/50 p-4 rounded-lg text-center">
                             <Users className="w-5 h-5 mx-auto mb-2 text-accent" />
@@ -299,23 +303,13 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
 
                     {/* Odds display — only meaningful while the pool is active */}
                     {pool.status === 'active' && !pool.settled && (
-                    <div className="mb-8">
-                        <p className="text-sm text-muted-foreground mb-2">Current Odds</p>
-                        <div className="flex h-4 rounded-full overflow-hidden">
-                            <div
-                                className="bg-green-500 transition-all"
-                                style={{ width: `${oddsA}%` }}
-                            />
-                            <div
-                                className="bg-red-500 transition-all"
-                                style={{ width: `${oddsB}%` }}
-                            />
-                        </div>
-                        <div className="flex justify-between mt-2 text-sm">
-                            <span className="text-green-400">{pool.outcomeA}: {oddsA}%</span>
-                            <span className="text-red-400">{pool.outcomeB}: {oddsB}%</span>
-                        </div>
-                    </div>
+                    <OddsChart
+                        title="Current Odds"
+                        outcomeA={pool.outcomeA}
+                        outcomeB={pool.outcomeB}
+                        oddsA={oddsAValue}
+                        oddsB={oddsBValue}
+                    />
                     )}
 
                     {/* Pool Details */}
@@ -335,11 +329,11 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                             </div>
                             <div>
                                 <span className="text-muted-foreground">Total A Bets</span>
-                                <p className="font-medium">{stroopsToUnits(pool.totalA).toLocaleString()} {TOKEN_SYMBOL}</p>
+                                <p className="font-medium">{formatTokenUnits(stroopsToUnits(pool.totalA))}</p>
                             </div>
                             <div>
                                 <span className="text-muted-foreground">Total B Bets</span>
-                                <p className="font-medium">{stroopsToUnits(pool.totalB).toLocaleString()} {TOKEN_SYMBOL}</p>
+                                <p className="font-medium">{formatTokenUnits(stroopsToUnits(pool.totalB))}</p>
                             </div>
                             <div>
                                 <span className="text-muted-foreground">Participants</span>
@@ -423,18 +417,18 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                             <div className="grid grid-cols-2 gap-4">
                                 <div className={`p-3 rounded-lg ${userBet!.amountA > 0 ? 'bg-green-500/10 border border-green-500/20' : 'bg-muted/50'}`}>
                                     <p className="text-sm text-muted-foreground">{pool.outcomeA}</p>
-                                    <p className="text-xl font-bold">{stroopsToUnits(userBet!.amountA).toFixed(2)} {TOKEN_SYMBOL}</p>
+                                    <p className="text-xl font-bold">{formatPayout(stroopsToUnits(userBet!.amountA))}</p>
                                 </div>
                                 <div className={`p-3 rounded-lg ${userBet!.amountB > 0 ? 'bg-red-500/10 border border-red-500/20' : 'bg-muted/50'}`}>
                                     <p className="text-sm text-muted-foreground">{pool.outcomeB}</p>
-                                    <p className="text-xl font-bold">{stroopsToUnits(userBet!.amountB).toFixed(2)} {TOKEN_SYMBOL}</p>
+                                    <p className="text-xl font-bold">{formatPayout(stroopsToUnits(userBet!.amountB))}</p>
                                 </div>
                             </div>
                             <div className="mt-3 pt-3 border-t border-primary/20 flex justify-between items-center">
                                 <span className="text-sm text-muted-foreground">Total Staked</span>
-                                <span className="font-bold">{stroopsToUnits(userBet!.amountA + userBet!.amountB).toFixed(2)} {TOKEN_SYMBOL}</span>
+                                <span className="font-bold">{formatPayout(stroopsToUnits(userBet!.amountA + userBet!.amountB))}</span>
                             </div>
-                            {pool.settled && userWonBet && (
+                            {pool.status !== 'deprecated' && pool.settled && userWonBet && (
                                 <div className="mt-2 text-sm text-green-400">
                                     Winner: {pool.winningOutcome === 0 ? pool.outcomeA : pool.outcomeB}
                                 </div>
@@ -443,7 +437,7 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                     )}
 
                     {/* Claim availability */}
-                    {pool.settled && (
+                    {pool.status !== 'deprecated' && pool.settled && (
                         <div className="mt-6">
                             <div className="bg-muted/30 p-4 rounded-xl mb-4">
                                 <h3 className="text-sm font-semibold mb-2">Claim Status</h3>
@@ -471,6 +465,13 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                     )}
 
                     {/* Status banners for non-active / non-settled pools */}
+                    {pool.status === 'deprecated' && (
+                        <div role="status" className="mt-6 p-4 bg-amber-500/10 border border-amber-500/20 rounded-xl">
+                            <p className="text-sm text-amber-400">
+                                This market is deprecated. It was voided, cancelled or archived and is no longer accepting bets.
+                            </p>
+                        </div>
+                    )}
                     {pool.status === 'expired' && !pool.settled && (
                         <div className="mt-6 p-4 bg-yellow-500/10 border border-yellow-500/20 rounded-xl">
                             <p className="text-sm text-yellow-400">
@@ -492,7 +493,7 @@ export default function PoolDetail({ params }: { params: Promise<{ id: string }>
                             </p>
                         </div>
                     )}
-                    {pool.settled && (
+                    {pool.status !== 'deprecated' && pool.settled && (
                         <div className="mt-6 p-4 bg-muted/30 border border-border rounded-xl">
                             <p className="text-sm text-muted-foreground">
                                 This pool has been settled. {pool.winningOutcome !== undefined && pool.winningOutcome !== null

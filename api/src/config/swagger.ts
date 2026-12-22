@@ -536,6 +536,41 @@ export const openApiDoc = {
         responses: { '200': { description: 'OpenAPI 3.1 JSON' } },
       },
     },
+    '/api/events': {
+      get: {
+        summary: 'List indexed contract events in ledger order',
+        description:
+          'Use the opaque `nextCursor` value to continue chronologically. ' +
+          'Offset pagination remains available for existing clients; cursor and offset cannot be combined.',
+        parameters: [
+          {
+            name: 'cursor',
+            in: 'query',
+            required: false,
+            description: 'Opaque cursor from the previous response; omit or pass an empty value for the first page',
+            schema: { type: 'string' },
+          },
+          {
+            name: 'limit',
+            in: 'query',
+            required: false,
+            description: 'Page size, 1-100 (default 20)',
+            schema: { type: 'integer', minimum: 1, default: 20 },
+          },
+          {
+            name: 'offset',
+            in: 'query',
+            required: false,
+            description: 'Deprecated zero-based offset for legacy clients',
+            schema: { type: 'integer', minimum: 0 },
+          },
+        ],
+        responses: {
+          '200': { description: 'Chronological page of indexed events with a next cursor' },
+          '400': { description: 'Invalid pagination parameters' },
+        },
+      },
+    },
     '/api/budget/plan': {
       post: { summary: 'Create a budget plan', responses: { '200': { description: 'Budget plan' } } },
     },
@@ -714,6 +749,15 @@ export const openApiDoc = {
               'Optional caller-chosen key that makes market creation safe to retry within the TTL window.',
           },
         ],
+        parameters: [
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: true,
+            description: 'Unique caller-scoped key guaranteeing at-most-once market creation.',
+            schema: { type: 'string', minLength: 1, maxLength: 255 },
+          },
+        ],
         requestBody: {
           required: true,
           content: {
@@ -741,7 +785,10 @@ export const openApiDoc = {
         },
         responses: {
           '201': { description: 'Market created' },
-          '400': { description: 'Invalid market parameters; error.details lists each offending field' },
+          '400': {
+            description:
+              'Missing/invalid Idempotency-Key (IDEMPOTENCY_KEY_REQUIRED / IDEMPOTENCY_KEY_INVALID) or invalid market parameters; error.details lists each offending field',
+          },
           '409': {
             description:
               'IDEMPOTENCY_KEY_CONFLICT (key reused with a different payload) or ' +
@@ -853,6 +900,63 @@ export const openApiDoc = {
             },
           },
           '400': { description: 'Invalid pagination parameters' },
+          '403': { description: 'Admin access required' },
+        },
+      },
+    },
+    '/api/markets/admin/creation-failures': {
+      get: {
+        summary: 'Failed on-chain market creation attempts (admin only)',
+        description:
+          'Alert state and the most recent failed create_market submissions (#1664). Records carry ' +
+          'non-sensitive metadata only: time, correlation ID, failure category, error class, contract ' +
+          'error code, outcome count, title length and seconds to close. See docs/MARKET_CREATION_MONITORING.md.',
+        security: [{ apiKey: [] }],
+        responses: {
+          '200': {
+            description: 'Failure statistics',
+            content: {
+              'application/json': {
+                schema: {
+                  type: 'object',
+                  properties: {
+                    success: { type: 'boolean' },
+                    data: {
+                      type: 'object',
+                      properties: {
+                        threshold: { type: 'integer', example: 5 },
+                        windowSeconds: { type: 'integer', example: 900 },
+                        recentFailures: { type: 'integer' },
+                        totalFailures: { type: 'integer' },
+                        alerting: { type: 'boolean' },
+                        lastAlertAt: { type: 'string', format: 'date-time', nullable: true },
+                        recent: {
+                          type: 'array',
+                          items: {
+                            type: 'object',
+                            properties: {
+                              at: { type: 'string', format: 'date-time' },
+                              correlationId: { type: 'string', nullable: true },
+                              category: {
+                                type: 'string',
+                                enum: ['contract', 'timeout', 'network', 'rejected', 'unknown'],
+                              },
+                              errorName: { type: 'string' },
+                              contractErrorCode: { type: 'integer', nullable: true },
+                              outcomeCount: { type: 'integer' },
+                              titleBytes: { type: 'integer' },
+                              secondsToClose: { type: 'integer' },
+                            },
+                          },
+                        },
+                      },
+                    },
+                    timestamp: { type: 'string', format: 'date-time' },
+                  },
+                },
+              },
+            },
+          },
           '403': { description: 'Admin access required' },
         },
       },

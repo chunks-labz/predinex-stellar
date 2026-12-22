@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { NextFunction, Request, Response } from 'express';
+import { getCorrelationId } from '../lib/correlation.js';
+import { logger } from '../lib/logger.js';
 
 /** Request header carrying the caller-supplied idempotency key (#1466). */
 export const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
@@ -8,6 +10,8 @@ export const IDEMPOTENCY_KEY_HEADER = 'idempotency-key';
 export const IDEMPOTENCY_REPLAYED_HEADER = 'Idempotency-Replayed';
 
 const MAX_KEY_LENGTH = 255;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
 const DEFAULT_TTL_MS = 60 * 60 * 1000;
 const DEFAULT_MAX_ENTRIES = 1000;
 
@@ -151,42 +155,68 @@ function readKeyHeader(req: Request): string | undefined {
 export interface IdempotencyMiddlewareOptions {
   store?: IdempotencyStore;
   maxKeyLength?: number;
+  /** When true, requests without an `Idempotency-Key` header fail with 400. */
+  requireKey?: boolean;
+}
+
+function sendIdempotencyError(
+  res: Response,
+  status: number,
+  code: string,
+  message: string
+): void {
+  const correlationId = getCorrelationId();
+  logger.warn('idempotency_rejected', { code, status });
+  res.status(status).json({
+    success: false,
+    error: {
+      code,
+      message,
+      ...(correlationId ? { correlationId } : {}),
+    },
+    timestamp: new Date().toISOString(),
+  });
 }
 
 /**
- * Optional `Idempotency-Key` middleware for state-changing submission
- * endpoints (#1466).
+ * `Idempotency-Key` middleware for state-changing submission endpoints (#1466, #1762).
  *
- * - Requests without the header pass through unchanged.
- * - The first request with a key runs normally; its completed response (any
- *   status below 500) is stored keyed by `key + caller` for the TTL window.
- * - Retries with the same key and payload replay the stored response and set
- *   `Idempotency-Replayed: true`.
- * - Reusing a key with a different payload is rejected with 409
- *   `IDEMPOTENCY_KEY_CONFLICT`; a concurrent duplicate is rejected with 409
- *   `IDEMPOTENCY_REQUEST_IN_PROGRESS`.
+ * - When `requireKey` is true, requests missing the header fail with 400
+ *   `IDEMPOTENCY_KEY_REQUIRED`.
+ * - Requests with a key are validated (length <= 255, no control characters),
+ *   claimed atomically per `key + caller`, and replayed with
+ *   `Idempotency-Replayed: true` for identical retries while conflicting
+ *   payloads or concurrent duplicates receive 409.
  * - 5xx responses release the key so the caller may safely retry.
  */
 export function createIdempotencyMiddleware(options: IdempotencyMiddlewareOptions = {}) {
   const store = options.store ?? sharedIdempotencyStore;
   const maxKeyLength = options.maxKeyLength ?? MAX_KEY_LENGTH;
+  const requireKey = options.requireKey ?? false;
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const key = readKeyHeader(req);
     if (!key) {
+      if (requireKey) {
+        sendIdempotencyError(
+          res,
+          400,
+          'IDEMPOTENCY_KEY_REQUIRED',
+          'Idempotency-Key header is required'
+        );
+        return;
+      }
       next();
       return;
     }
 
-    if (key.length > maxKeyLength) {
-      res.status(400).json({
-        success: false,
-        error: {
-          code: 'IDEMPOTENCY_KEY_INVALID',
-          message: `Idempotency-Key must be at most ${maxKeyLength} characters`,
-        },
-        timestamp: new Date().toISOString(),
-      });
+    if (key.length > maxKeyLength || CONTROL_CHARS_RE.test(key)) {
+      sendIdempotencyError(
+        res,
+        400,
+        'IDEMPOTENCY_KEY_INVALID',
+        `Idempotency-Key must be at most ${maxKeyLength} printable characters`
+      );
       return;
     }
 
@@ -196,14 +226,12 @@ export function createIdempotencyMiddleware(options: IdempotencyMiddlewareOption
     const stored = store.get(caller, key);
     if (stored) {
       if (stored.payloadHash !== payloadHash) {
-        res.status(409).json({
-          success: false,
-          error: {
-            code: 'IDEMPOTENCY_KEY_CONFLICT',
-            message: 'This Idempotency-Key was already used with a different payload',
-          },
-          timestamp: new Date().toISOString(),
-        });
+        sendIdempotencyError(
+          res,
+          409,
+          'IDEMPOTENCY_KEY_CONFLICT',
+          'This Idempotency-Key was already used with a different payload'
+        );
         return;
       }
       res.setHeader(IDEMPOTENCY_REPLAYED_HEADER, 'true');
@@ -213,26 +241,22 @@ export function createIdempotencyMiddleware(options: IdempotencyMiddlewareOption
 
     const claim = store.begin(caller, key, payloadHash);
     if (claim === 'in-flight') {
-      res.status(409).json({
-        success: false,
-        error: {
-          code: 'IDEMPOTENCY_REQUEST_IN_PROGRESS',
-          message: 'A request with this Idempotency-Key is still being processed',
-        },
-        timestamp: new Date().toISOString(),
-      });
+      sendIdempotencyError(
+        res,
+        409,
+        'IDEMPOTENCY_REQUEST_IN_PROGRESS',
+        'A request with this Idempotency-Key is still being processed'
+      );
       return;
     }
     if (claim === 'conflict') {
       // Stored result with a different payload (raced past `get`).
-      res.status(409).json({
-        success: false,
-        error: {
-          code: 'IDEMPOTENCY_KEY_CONFLICT',
-          message: 'This Idempotency-Key was already used with a different payload',
-        },
-        timestamp: new Date().toISOString(),
-      });
+      sendIdempotencyError(
+        res,
+        409,
+        'IDEMPOTENCY_KEY_CONFLICT',
+        'This Idempotency-Key was already used with a different payload'
+      );
       return;
     }
 

@@ -28,10 +28,11 @@ import { appendFileSync, mkdirSync } from "fs";
 import { dirname } from "path";
 import type { BotConfig } from "./config.js";
 import type { SettlementAttempt, SettlementCycleContext } from "./types.js";
-import { logger } from "./logger.js";
+import { logger, serializeError } from "./logger.js";
 import { withRetry } from "./retry.js";
 import { withUpstreamTimeout } from "./upstream.js";
 import { injectWorkerTraceHeaders, withWorkerSpan } from "./tracing.js";
+import { WebhookFailureMonitor } from "./webhook-failure-monitor.js";
 
 export interface WebhookPayload {
   event: "settlement_cycle";
@@ -73,6 +74,20 @@ interface DeadLetterEntry {
 // ---------------------------------------------------------------------------
 
 let totalFailures = 0;
+const failureMonitors = new Map<string, WebhookFailureMonitor>();
+
+function getFailureMonitor(config: BotConfig, consumerName: string): WebhookFailureMonitor {
+  const key = JSON.stringify([consumerName, config.webhookFailureThreshold, config.webhookFailureWindowMs]);
+  let monitor = failureMonitors.get(key);
+  if (!monitor) {
+    monitor = new WebhookFailureMonitor({
+      threshold: config.webhookFailureThreshold,
+      windowMs: config.webhookFailureWindowMs,
+    });
+    failureMonitors.set(key, monitor);
+  }
+  return monitor;
+}
 
 /** Returns the current webhook failure count (reset per process lifetime). */
 export function getWebhookFailureCount(): number {
@@ -106,8 +121,11 @@ function persistDeadLetter(
       cycleNumber: payload.cycleNumber,
     });
   } catch (writeErr) {
+    // Never log the payload or secret; only the sanitized error.
     logger.error("Failed to write webhook dead-letter entry", {
-      error: String(writeErr),
+      ...serializeError(writeErr),
+      path: DEAD_LETTER_PATH,
+      consumerName: "dead-letter",
     });
   }
 }
@@ -130,8 +148,8 @@ function buildSignature(body: string, secret: string): string {
 // Delivery
 // ---------------------------------------------------------------------------
 
-const WEBHOOK_MAX_RETRIES = 3;
-const WEBHOOK_RETRY_BASE_DELAY_MS = 1_000;
+const DEFAULT_WEBHOOK_MAX_RETRIES = 3;
+const DEFAULT_WEBHOOK_RETRY_BASE_DELAY_MS = 1_000;
 
 /**
  * Send a webhook notification with retry and dead-letter fallback.
@@ -148,6 +166,8 @@ export async function notify(
 ): Promise<void> {
   const webhookUrl = config.webhookUrl;
   if (!webhookUrl) return;
+  const consumerName = config.webhookConsumerName?.trim() || new URL(webhookUrl).hostname;
+  const failureMonitor = getFailureMonitor(config, consumerName);
 
   return withWorkerSpan(
     "webhook.notify",
@@ -188,6 +208,8 @@ export async function notify(
   let lastError: string | undefined;
 
   try {
+    const maxRetries = Math.max(0, (config.webhookMaxRetries ?? DEFAULT_WEBHOOK_MAX_RETRIES) - 1);
+    const baseDelayMs = config.webhookRetryBaseDelayMs ?? DEFAULT_WEBHOOK_RETRY_BASE_DELAY_MS;
     await withRetry(
       async () => {
         const response = await withUpstreamTimeout(fetch(webhookUrl, {
@@ -206,10 +228,11 @@ export async function notify(
           url: webhookUrl,
           settlements: payload.summary,
         });
+        failureMonitor.recordSuccess(consumerName, payload.event);
       },
       {
-        maxRetries: WEBHOOK_MAX_RETRIES,
-        baseDelayMs: WEBHOOK_RETRY_BASE_DELAY_MS,
+        maxRetries,
+        baseDelayMs,
         label: "webhook-delivery",
         shouldRetry: (err) => {
           const msg = String(err);
@@ -218,17 +241,21 @@ export async function notify(
       },
     );
   } catch (err) {
-    lastError = String(err);
+    const safe = serializeError(err);
+    lastError = String(safe.error ?? "unknown error");
     totalFailures++;
 
     logger.error("Webhook delivery failed permanently after retries", {
-      url: webhookUrl,
-      attempts: WEBHOOK_MAX_RETRIES + 1,
-      error: lastError,
+      consumerName,
+      eventType: payload.event,
+      attempts: maxRetries + 1,
+      ...safe,
       totalFailures,
       cycleNumber: payload.cycleNumber,
     });
+    failureMonitor.recordFailure(consumerName, payload.event);
 
+    // Dead-letter keeps the payload locally for operator replay; secrets are not logged.
     persistDeadLetter(webhookUrl, payload, lastError);
   }
     },

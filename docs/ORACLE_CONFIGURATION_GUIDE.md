@@ -38,6 +38,16 @@ pub enum SettlementSource {
 Attribution is not decoration. A disputed resolution has to be traceable to a
 principal, and the source is the only on-chain record of which one acted.
 
+## Submitting a round-tagged report
+
+An admin, creator, or delegated settler can submit a reporter-authenticated result
+with `submit_oracle_report(reporter, pool_id, round, winning_outcome)`. The first
+accepted report settles the pool through the usual checks. The contract records
+the reporter and round in the same transaction. A retry from that reporter for
+the same round returns `DuplicateOracleReport`. A competing report or a different
+round after acceptance returns `PoolAlreadySettled`. A rejected first attempt
+leaves the round available for a valid report.
+
 ## Delegating settlement
 
 ```rust
@@ -134,6 +144,9 @@ window, configurable via `set_dispute_window`.
   bettors cannot claim before it.
 - **Do not rely on re-settlement as a correction path.** It does not exist. If a
   resolution may need review, keep the dispute window open long enough to use.
+- **Rotate the settlement key on a schedule.** Follow
+  [`ORACLE_ROTATION.md`](./ORACLE_ROTATION.md) for the two-step admin transfer,
+  per-pool re-delegation, rollback and verification.
 
 ## Failure reference
 

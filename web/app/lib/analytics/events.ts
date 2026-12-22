@@ -198,6 +198,76 @@ export interface ClaimFailurePayload {
 }
 
 // ============================================================================
+// Dispute Funnel Events (#1869)
+//
+// Tracks the lifecycle of disputed prediction pools from the moment a dispute
+// is opened through resolution, enabling trust/risk analysis and latency
+// reporting.
+//
+// Time-in-dispute can be computed as:
+//   resolvedAt - openedAt
+// where both fields are Unix epoch seconds stored in the event payload.
+//
+// Metric owners: Product (dispute rate), Risk (time-in-dispute p50/p95).
+// Dashboard notes: group by category for category-level dispute rates; alert
+// on pools with time-in-dispute > 7 days (the default dispute window).
+// ============================================================================
+
+/** Which category/template a pool belongs to — mirrors the on-chain template_id. */
+export type PoolCategory = 'binary' | 'sports' | 'crypto' | 'politics' | 'other';
+
+/**
+ * Emitted when a pool transitions into the Disputed state.
+ * Source: `dispute_pool()` contract call / resolution_challenged event.
+ *
+ * Required for:
+ *   - Dispute open rate = count(dispute.opened) / count(pools settled)
+ *   - Time-in-dispute start boundary
+ */
+export interface DisputeOpenedPayload {
+  /** Numeric pool identifier. */
+  poolId: number;
+  /** Category/template metadata for segmented analysis. */
+  category?: PoolCategory;
+  /** Unix epoch seconds of the on-chain dispute event. */
+  openedAt: number;
+  /** Disputed winning outcome index (0 or 1). */
+  disputedOutcome: 0 | 1;
+  /** Volume range of the pool at dispute time, for risk sizing. */
+  volumeRange?: VolumeRange;
+}
+
+/**
+ * Emitted when a Disputed pool transitions to Settled or Voided, i.e. the
+ * dispute has been adjudicated.
+ * Source: `resolution_finalized` event or admin override.
+ *
+ * Required for:
+ *   - Dispute resolution rate
+ *   - Time-in-dispute = resolvedAt − openedAt
+ */
+export interface DisputeResolvedPayload {
+  /** Numeric pool identifier. */
+  poolId: number;
+  /** Category/template metadata for segmented analysis. */
+  category?: PoolCategory;
+  /** Unix epoch seconds of the on-chain resolve event. */
+  resolvedAt: number;
+  /**
+   * Unix epoch seconds of the original dispute open event.
+   * Storing both timestamps here allows time-in-dispute to be computed from
+   * the event alone without a secondary lookup.
+   */
+  openedAt: number;
+  /** Elapsed seconds in the disputed state; derived as resolvedAt − openedAt. */
+  timeInDisputeSeconds: number;
+  /** Outcome that was confirmed after resolution. */
+  finalOutcome: 0 | 1;
+  /** Whether the original disputed outcome was upheld or overturned. */
+  disputeUpheld: boolean;
+}
+
+// ============================================================================
 // Common Types
 // ============================================================================
 
@@ -249,7 +319,10 @@ export type EventName =
   | 'claim.eligible.view'
   | 'claim.submit'
   | 'claim.success'
-  | 'claim.failure';
+  | 'claim.failure'
+  // Dispute funnel events (#1869)
+  | 'dispute.opened'
+  | 'dispute.resolved';
 
 // ============================================================================
 // Event Payload Mapping
@@ -286,6 +359,9 @@ export interface EventPayloadMap {
   'claim.submit': ClaimSubmitPayload;
   'claim.success': ClaimSuccessPayload;
   'claim.failure': ClaimFailurePayload;
+  // Dispute funnel events (#1869)
+  'dispute.opened': DisputeOpenedPayload;
+  'dispute.resolved': DisputeResolvedPayload;
 }
 
 export type EventPayload<T extends EventName> = EventPayloadMap[T];

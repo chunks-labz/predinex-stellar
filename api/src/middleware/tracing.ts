@@ -157,17 +157,61 @@ export interface TracedJobPayload<T = unknown> {
   correlationId?: string;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function validateTraceContext(traceContext: unknown): Record<string, string | undefined> {
+  if (traceContext === undefined) return {};
+  if (!isRecord(traceContext)) {
+    throw new TypeError('traceContext must be an object');
+  }
+  const out: Record<string, string | undefined> = {};
+  for (const [key, value] of Object.entries(traceContext)) {
+    if (typeof value === 'undefined') continue;
+    if (typeof value !== 'string') {
+      throw new TypeError(`traceContext.${key} must be a string`);
+    }
+    out[key] = value;
+  }
+  return out;
+}
+
+export function validateTracedJobPayload<T = unknown>(message: unknown): TracedJobPayload<T> {
+  if (!isRecord(message)) {
+    throw new TypeError('queue message must be an object');
+  }
+  if (!('payload' in message)) {
+    throw new TypeError('queue message.payload is required');
+  }
+  const traceContext = validateTraceContext((message as Record<string, unknown>).traceContext);
+  const correlationId = (message as Record<string, unknown>).correlationId;
+  if (correlationId !== undefined && typeof correlationId !== 'string') {
+    throw new TypeError('queue message.correlationId must be a string');
+  }
+  const normalizedTraceContext: Record<string, string> = {};
+  for (const [key, value] of Object.entries(traceContext)) {
+    if (typeof value === 'string') normalizedTraceContext[key] = value;
+  }
+  return {
+    payload: (message as { payload: T }).payload,
+    traceContext: normalizedTraceContext,
+    ...(typeof correlationId === 'string' ? { correlationId } : {}),
+  };
+}
+
 /**
  * Wraps a queued job payload with the current active trace/span context and
  * correlation ID so background workers can continue the request end-to-end.
  */
 export function injectJobTraceContext<T>(payload: T): TracedJobPayload<T> {
   const correlationId = getCorrelationContext()?.correlationId;
-  return {
+  const message: TracedJobPayload<T> = {
     payload,
     traceContext: injectTraceHeaders({}),
     ...(correlationId ? { correlationId } : {}),
   };
+  return validateTracedJobPayload<T>(message);
 }
 
 /**
@@ -180,8 +224,9 @@ export async function withJobSpan<T>(
   fn: () => Promise<T>,
   attributes?: Record<string, string | number | boolean>
 ): Promise<T> {
+  const normalizedTraceContext = validateTraceContext(traceContext);
   const parent = traceContext
-    ? propagation.extract(ROOT_CONTEXT, traceContext)
+    ? propagation.extract(ROOT_CONTEXT, normalizedTraceContext)
     : context.active();
   return trace
     .getTracer(TRACER_NAME)

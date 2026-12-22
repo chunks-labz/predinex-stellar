@@ -3,6 +3,10 @@
 RESTful API for the Predinex Lending Protocol — budget, compliance, emergency,
 gas estimation, insurance, referral, reputation and simulation modules.
 
+For the HTTP status and application error codes returned by these routes, see
+the [HTTP API Error Code Reference](../docs/API_ERROR_CODES.md). Copyable
+request and response samples are in [API Integration Examples](../docs/API_INTEGRATION_EXAMPLES.md).
+
 ## Quick Start (HTTP server)
 
 A single command starts a process that binds a port and serves every route
@@ -81,6 +85,10 @@ spans are emitted automatically.
 | `OTEL_TRACING_ENABLED` | `false` | Set to `true` to export traces |
 | `OTEL_SERVICE_NAME` | `predinex-api` | Service name reported on spans |
 
+## Queue message validation
+
+Background/job payload helpers in `src/middleware/tracing.ts` validate queue message shape before use. `injectJobTraceContext` and `withJobSpan` accept only object-shaped `traceContext` values with string entries, and `validateTracedJobPayload` can be used by queue consumers to reject malformed messages before processing.
+
 ## API Endpoints
 
 ### GET /api/markets
@@ -112,6 +120,25 @@ reflect the filtered set.
   "timestamp": "2026-01-01T00:00:00.000Z"
 }
 ```
+
+### GET /api/events
+List indexed `place_bet` contract events in ascending ledger order. Use the
+opaque `nextCursor` value to continue from the last event returned; events
+added after the first page will be picked up on a subsequent cursor page when
+their ledger position follows that cursor.
+
+| Parameter | Default | Meaning |
+|-----------|---------|---------|
+| `cursor` | *(first page)* | Opaque cursor returned as `pagination.nextCursor`; an empty value starts at the beginning |
+| `limit` | `20` | Page size, 1-100; larger values are capped at 100 |
+| `offset` | `0` | Deprecated zero-based offset retained for compatibility; cannot be combined with `cursor` |
+
+The response includes `pagination.nextCursor` when another page is available.
+`offset` and `nextOffset` remain populated for legacy offset requests.
+
+### GET /api/positions
+List current indexed positions. This endpoint keeps its existing `limit` and
+`offset` pagination and optional `market`, `account` and `outcome` filters.
 
 ### POST /api/markets
 Validate a market creation request. Body: `title` (non-empty, at most 100
@@ -224,7 +251,8 @@ npm run test:coverage
 
 ## Documentation
 
-See `/docs/BUDGET_PLANNER.md` for complete documentation.
+- [API Integration Examples](../docs/API_INTEGRATION_EXAMPLES.md) — copyable `curl` requests and example responses for headers, auth, versioning, rate limits, errors, health, pagination, and core endpoints.
+- See `/docs/BUDGET_PLANNER.md` for complete budget planner documentation.
 
 ## Issue
 

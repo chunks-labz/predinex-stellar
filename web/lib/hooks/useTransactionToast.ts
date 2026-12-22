@@ -2,6 +2,7 @@ import { useToast } from "@/providers/ToastProvider";
 import { TxStage } from "@/app/lib/soroban-transaction-service";
 import { toastMessages } from "../toast-messages";
 import { useRef } from "react";
+import { parseContractError } from "@/app/lib/error-handler";
 
 /**
  * Hook to manage transaction status toast notifications.
@@ -11,10 +12,16 @@ export function useTransactionToast() {
   const { showToast, updateToast, removeToast } = useToast();
   const toastIdRef = useRef<string | null>(null);
 
+  const dismiss = () => {
+    if (toastIdRef.current) {
+      removeToast(toastIdRef.current);
+      toastIdRef.current = null;
+    }
+  };
+
   const onStageChange = (stage: TxStage) => {
-    if (stage === "idle") {
-      // Only remove if it's still in a loading state.
-      // If it's success or error, let it persist/auto-dismiss.
+    if (stage === "idle" || stage === "error") {
+      dismiss();
       return;
     }
 
@@ -50,15 +57,11 @@ export function useTransactionToast() {
         );
         toastIdRef.current = null; // Clear ref so next transaction starts fresh
         break;
-      case "error":
-        toastIdRef.current = null;
-        // Errors are usually handled via showError for more detail
-        break;
     }
   };
 
-  const showError = (error: string) => {
-    const message = `Transaction failed: ${error}`;
+  const showError = (error: unknown) => {
+    const message = `Transaction failed: ${parseContractError(error)}`;
     if (toastIdRef.current) {
       updateToast(toastIdRef.current, message, "error");
       toastIdRef.current = null;
@@ -74,13 +77,6 @@ export function useTransactionToast() {
       toastIdRef.current = null;
     } else {
       showToast(msg, "success");
-    }
-  };
-
-  const dismiss = () => {
-    if (toastIdRef.current) {
-      removeToast(toastIdRef.current);
-      toastIdRef.current = null;
     }
   };
 

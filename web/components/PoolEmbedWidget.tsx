@@ -5,6 +5,7 @@
 'use client';
 import { useEffect, useState, useCallback, CSSProperties } from 'react';
 import { resolveEmbedTargetOrigin } from '@/lib/embed-origin';
+import { sanitizeDisplayText } from '@/lib/sanitize';
 
 interface Outcome {
   id: number;
@@ -163,7 +164,7 @@ export function PoolEmbedWidget({ poolId, theme }: Props) {
       margin: '0 auto',
     }}>
       <h2 style={{ fontSize: '1.1em', fontWeight: 700, marginBottom: 4 }}>{pool.title}</h2>
-      <p style={{ fontSize: '0.875em', opacity: 0.7, marginBottom: 12 }}>{pool.description}</p>
+      <p style={{ fontSize: '0.875em', opacity: 0.7, marginBottom: 12 }}>{sanitizeDisplayText(pool.description)}</p>
 
       {/* Outcomes */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 12 }}>

@@ -18,6 +18,9 @@ export const MIN_OUTCOMES = 2;
 export const MAX_OUTCOMES = 10;
 export const DEFAULT_PROTOCOL_FEE_BPS = 200;
 export const MAX_PROTOCOL_FEE_BPS = 1000;
+export const MIN_SLIPPAGE_PERCENT = 0.01;
+export const MAX_SLIPPAGE_PERCENT = 5;
+export const DEFAULT_SLIPPAGE_PERCENT = 0.5;
 
 export type SettlementType = 'oracle' | 'twap' | 'manual';
 export const SETTLEMENT_TYPES: SettlementType[] = ['oracle', 'twap', 'manual'];
@@ -147,18 +150,110 @@ export function validateBetAmount(amount: number): { valid: boolean; error?: str
   return { valid: true };
 }
 
+export type SlippageErrorCode = 'required' | 'invalid' | 'nonPositive' | 'belowMin' | 'aboveMax';
+
+export function validateSlippage(
+  value: string | number
+): { valid: boolean; error?: string; code?: SlippageErrorCode } {
+  if (typeof value === 'string' && value.trim() === '') {
+    return { valid: false, error: 'Slippage is required', code: 'required' };
+  }
+
+  const parsed = typeof value === 'number' ? value : Number(value.trim());
+  if (!Number.isFinite(parsed)) {
+    return { valid: false, error: 'Slippage must be a number', code: 'invalid' };
+  }
+  if (parsed <= 0) {
+    return { valid: false, error: 'Slippage must be greater than 0', code: 'nonPositive' };
+  }
+  if (parsed < MIN_SLIPPAGE_PERCENT) {
+    return { valid: false, error: `Slippage must be at least ${MIN_SLIPPAGE_PERCENT}%`, code: 'belowMin' };
+  }
+  if (parsed > MAX_SLIPPAGE_PERCENT) {
+    return { valid: false, error: `Slippage must be ${MAX_SLIPPAGE_PERCENT}% or less`, code: 'aboveMax' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Limits a bet amount has to respect, in XLM.
+ *
+ * `minBet`/`maxBet` come from the pool configuration (0/absent means the pool
+ * does not constrain that side). `balance` is the connected wallet balance and
+ * caps the amount the user can actually afford.
+ */
+export interface BetAmountLimits {
+  minBet?: number;
+  maxBet?: number;
+  balance?: number | null;
+}
+
+/**
+ * Clamp a requested bet amount to the pool limits and the wallet balance.
+ *
+ * The quick-select buttons in the betting form used to fill in a raw
+ * percentage of the balance, which could land below the pool minimum or above
+ * the pool maximum and leave the form permanently invalid. Clamping keeps the
+ * quick selection usable: the amount is moved into the allowed range instead
+ * of failing validation.
+ *
+ * @param amount Requested amount in XLM
+ * @param limits Pool limits and the wallet balance
+ * @returns The clamped amount (rounded down to 2 decimals), or `null` when no
+ *          valid amount exists (e.g. the balance is below the pool minimum)
+ */
+export function clampBetAmount(
+  amount: number,
+  limits: BetAmountLimits
+): number | null {
+  if (!Number.isFinite(amount) || amount <= 0) return null;
+
+  const min = limits.minBet && limits.minBet > 0 ? limits.minBet : 0;
+  const max = limits.maxBet && limits.maxBet > 0 ? limits.maxBet : Infinity;
+  const balance =
+    typeof limits.balance === 'number' && Number.isFinite(limits.balance)
+      ? limits.balance
+      : Infinity;
+
+  let target = Math.min(Math.max(amount, min), max);
+  if (target > balance) target = balance;
+
+  // The balance cannot cover the pool minimum, so no bet is possible.
+  if (target < min || target <= 0) return null;
+
+  // Round down so the clamped amount never exceeds the cap it was clamped to.
+  return Math.floor(target * 100) / 100;
+}
+
 /**
  * Validate Stellar address format
- * @param address Stellar address (G... strkey)
+ * @param address Stellar address (G... or C... strkey)
  * @returns Validation result
  */
 export function validateStellarAddress(address: string): { valid: boolean; error?: string } {
-  if (!address) {
+  if (typeof address !== 'string' || address.trim().length === 0) {
     return { valid: false, error: 'Address is required' };
   }
+  const trimmed = address.trim();
   // Stellar strkeys use base32 characters A-Z and 2-7.
-  if (!address.match(/^[GC][A-Z2-7]{55}$/)) {
+  if (!/^[GC][A-Z2-7]{55}$/.test(trimmed)) {
     return { valid: false, error: 'Invalid Stellar address format' };
+  }
+  return { valid: true };
+}
+
+/**
+ * Validate Stellar wallet public key address format (G... strkey).
+ * @param address Stellar account public key
+ * @returns Validation result
+ */
+export function validateWalletAddress(address: string): { valid: boolean; error?: string } {
+  if (typeof address !== 'string' || address.trim().length === 0) {
+    return { valid: false, error: 'Wallet address is required' };
+  }
+  const trimmed = address.trim();
+  if (!/^G[A-Z2-7]{55}$/.test(trimmed)) {
+    return { valid: false, error: 'Invalid Stellar wallet address format' };
   }
   return { valid: true };
 }

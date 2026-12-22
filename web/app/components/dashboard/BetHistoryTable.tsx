@@ -97,11 +97,17 @@ export default function BetHistoryTable({
   const summaryStats = useMemo(() => {
     const totalBets = filteredHistory.length;
     const wonBets = filteredHistory.filter(bet => bet.status === 'won').length;
+    const lostBets = filteredHistory.filter(bet => bet.status === 'lost').length;
+    // #1536 — the win rate used to divide the wins by *every* row, so open
+    // bets and expired (refunded) bets counted as losses. A user with one
+    // win and one pending bet was told their win rate was 50%. Only settled
+    // bets (won + lost) can be won or lost.
+    const settledBets = wonBets + lostBets;
     const totalWagered = filteredHistory.reduce((sum, bet) => sum + bet.amountBet, 0);
     const totalProfit = filteredHistory.reduce((sum, bet) => sum + bet.profitLoss, 0);
-    const winRate = totalBets > 0 ? (wonBets / totalBets) * 100 : 0;
+    const winRate = settledBets > 0 ? (wonBets / settledBets) * 100 : 0;
 
-    return { totalBets, wonBets, totalWagered, totalProfit, winRate };
+    return { totalBets, wonBets, lostBets, settledBets, totalWagered, totalProfit, winRate };
   }, [filteredHistory]);
 
   const getStatusIcon = (status: BetHistory['status']) => {
@@ -124,14 +130,92 @@ export default function BetHistoryTable({
     }
   };
 
+  const sortableHeader = (column: DashboardFilters['sortBy'], label: string) => {
+    let ariaSort: 'ascending' | 'descending' | 'none' = 'none';
+    if (filters.sortBy === column) {
+      ariaSort = filters.sortOrder === 'asc' ? 'ascending' : 'descending';
+    }
+
+    return (
+      <th scope="col" aria-sort={ariaSort} className="text-left p-4 font-medium">
+        <button
+          type="button"
+          onClick={() => onFiltersChange({
+            sortBy: column,
+            sortOrder: filters.sortBy === column && filters.sortOrder === 'desc' ? 'asc' : 'desc',
+          })}
+          aria-label={`Sort by ${label}, ${ariaSort === 'none' ? 'not sorted' : ariaSort}`}
+          className="flex items-center gap-1 hover:text-primary transition-colors"
+        >
+          {label}
+          <ArrowUpDown className="w-3 h-3" aria-hidden="true" />
+        </button>
+      </th>
+    );
+  };
+
   if (isLoading) {
     return (
-      <div className="glass p-6 rounded-xl">
-        <div className="h-6 bg-muted/50 rounded mb-6"></div>
-        <div className="space-y-4">
-          {[...Array(5)].map((_, i) => (
-            <div key={i} className="h-16 bg-muted/30 rounded animate-pulse"></div>
+      <div
+        className="space-y-6"
+        role="status"
+        aria-busy="true"
+        aria-label="Loading betting history"
+      >
+        <span className="sr-only">Loading betting history…</span>
+        <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
+          <div className="h-7 w-40 bg-muted/50 rounded animate-pulse" />
+          <div className="flex items-center gap-2 w-full sm:w-auto">
+            <div className="h-10 w-24 bg-muted/40 rounded-lg animate-pulse" />
+            <div className="h-10 w-36 bg-muted/40 rounded-lg animate-pulse" />
+          </div>
+        </div>
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4" aria-hidden="true">
+          {[...Array(4)].map((_, i) => (
+            <div key={i} className="glass p-4 rounded-lg animate-pulse space-y-2">
+              <div className="h-7 w-16 bg-muted/50 rounded mx-auto" />
+              <div className="h-4 w-24 bg-muted/30 rounded mx-auto" />
+            </div>
           ))}
+        </div>
+        <div className="glass rounded-xl overflow-hidden" aria-hidden="true">
+          <div className="overflow-x-auto">
+            <table className="w-full">
+              <thead className="bg-muted/30">
+                <tr>
+                  {[...Array(6)].map((_, i) => (
+                    <th key={i} className="p-4 text-left">
+                      <div className="h-4 w-20 bg-muted/50 rounded animate-pulse" />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {[...Array(5)].map((_, rowIndex) => (
+                  <tr key={rowIndex} className="border-t border-muted/20">
+                    <td className="p-4">
+                      <div className="h-4 w-36 bg-muted/40 rounded animate-pulse" />
+                    </td>
+                    <td className="p-4">
+                      <div className="h-4 w-16 bg-muted/30 rounded animate-pulse" />
+                    </td>
+                    <td className="p-4">
+                      <div className="h-4 w-20 bg-muted/30 rounded animate-pulse" />
+                    </td>
+                    <td className="p-4">
+                      <div className="h-4 w-16 bg-muted/30 rounded animate-pulse" />
+                    </td>
+                    <td className="p-4">
+                      <div className="h-4 w-20 bg-muted/40 rounded animate-pulse" />
+                    </td>
+                    <td className="p-4">
+                      <div className="h-4 w-28 bg-muted/30 rounded animate-pulse" />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
     );
@@ -250,6 +334,11 @@ export default function BetHistoryTable({
         <div className="glass p-4 rounded-lg text-center">
           <div className="text-2xl font-bold text-green-500">{summaryStats.winRate.toFixed(1)}%</div>
           <div className="text-sm text-muted-foreground">Win Rate</div>
+          {/* The win rate only covers settled bets — open and expired bets are
+              not wins or losses and would distort the number. */}
+          <div className="text-xs text-muted-foreground mt-1">
+            {summaryStats.wonBets} of {summaryStats.settledBets} settled bets won
+          </div>
         </div>
         <div className="glass p-4 rounded-lg text-center">
           <div className="text-2xl font-bold text-purple-500">{formatCurrency(summaryStats.totalWagered)}</div>
@@ -284,10 +373,10 @@ export default function BetHistoryTable({
                 <tr>
                   <th scope="col" className="text-left p-4 font-medium">Market</th>
                   <th scope="col" className="text-left p-4 font-medium">Outcome</th>
-                  <th scope="col" className="text-left p-4 font-medium">Amount</th>
+                  {sortableHeader('amount', 'Amount')}
                   <th scope="col" className="text-left p-4 font-medium">Status</th>
-                  <th scope="col" className="text-left p-4 font-medium">Profit/Loss</th>
-                  <th scope="col" className="text-left p-4 font-medium">Date</th>
+                  {sortableHeader('profit', 'Profit/Loss')}
+                  {sortableHeader('date', 'Date')}
                 </tr>
               </thead>
               <tbody>
@@ -299,6 +388,8 @@ export default function BetHistoryTable({
                       <td className="p-4">
                         <Link 
                           href={`/markets/${bet.poolId}`}
+                          title={bet.marketTitle}
+                          aria-label={`View market: ${bet.marketTitle}`}
                           className="font-medium hover:text-primary transition-colors flex items-center gap-2"
                         >
                           <span className="truncate max-w-[120px] sm:max-w-[200px]">{bet.marketTitle}</span>
@@ -329,7 +420,12 @@ export default function BetHistoryTable({
                         </span>
                       </td>
                       <td className="p-4 text-sm text-muted-foreground">
-                        {new Date(bet.betTimestamp * 1000).toLocaleDateString()}
+                        {/* #1536 — the date only hid the time of day, which
+                            makes two bets on the same market impossible to
+                            tell apart. */}
+                        <time dateTime={new Date(bet.betTimestamp * 1000).toISOString()}>
+                          {new Date(bet.betTimestamp * 1000).toLocaleString()}
+                        </time>
                       </td>
                     </tr>
                   );

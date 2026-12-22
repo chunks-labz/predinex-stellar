@@ -18,6 +18,8 @@ export interface PoolData {
   assetType?: string;
   disputed?: boolean;
   frozen?: boolean;
+  deprecated?: boolean;
+  settlementStatus?: 'paid' | 'pending';
 }
 
 export interface ProcessedMarket {
@@ -29,7 +31,10 @@ export interface ProcessedMarket {
   totalVolume: number;
   oddsA: number;
   oddsB: number;
-  status: 'active' | 'settled' | 'expired' | 'frozen' | 'disputed';
+  status: 'active' | 'settled' | 'expired' | 'frozen' | 'disputed' | 'deprecated';
+  deprecated?: boolean;
+  /** Winning outcome index (0 = outcomeA, 1 = outcomeB). Null when not yet settled. */
+  winningOutcome: number | null;
   timeRemaining: number | null;
   createdAt: number;
   settledAt: number | null;
@@ -37,6 +42,8 @@ export interface ProcessedMarket {
   participantCount?: number;
   assetType?: string;
   disputed?: boolean;
+  expiry?: number;
+  settlementStatus?: 'paid' | 'pending';
   /** #721 — Optional cover image URL stored in extended pool metadata. */
   coverImage?: string;
   /** #745 — Pool category (crypto, sports, weather, etc). */
@@ -50,6 +57,9 @@ export interface ProcessedMarket {
 export interface MarketFilters {
   search: string;
   status: MarketStatusFilter;
+  // #1703 — resolution-stage roll-up (open/resolving/resolved) over the finer
+  // `status` dimension, exposed as a separate filter above the market list.
+  resolution: ResolutionFilter;
   asset: string;
   minVolume: string;
   maxVolume: string;
@@ -64,8 +74,12 @@ export interface PaginationState {
   totalPages: number;
 }
 
-export type MarketStatus = 'active' | 'settled' | 'expired' | 'frozen' | 'disputed';
-export type MarketStatusFilter = 'all' | 'open' | 'settled' | 'disputed' | 'frozen' | 'expired';
+export type MarketStatus = 'active' | 'settled' | 'expired' | 'frozen' | 'disputed' | 'deprecated';
+export type MarketStatusFilter = 'all' | 'open' | 'settled' | 'disputed' | 'frozen' | 'expired' | 'deprecated';
+// #1703 — coarse resolution stages above the market table: open (accepting
+// bets), resolving (expired or disputed, awaiting final settlement), resolved
+// (settled).
+export type ResolutionFilter = 'all' | 'open' | 'resolving' | 'resolved';
 export type SortOption = 'newest' | 'ending-soon' | 'volume' | 'participants';
 export type TimeRangeFilter = 'all' | 'ending-24h' | 'ending-7d' | 'created-7d' | 'created-30d';
 export type StatusFilter = MarketStatusFilter;
@@ -207,8 +221,9 @@ export interface Pool {
   settled: boolean;
   winningOutcome: number | undefined;
   expiry: number;
-  status: 'active' | 'settled' | 'expired' | 'frozen' | 'disputed';
+  status: 'active' | 'settled' | 'expired' | 'frozen' | 'disputed' | 'deprecated';
   participant_count?: number;
+  settlementStatus?: 'paid' | 'pending';
 }
 
 /**
@@ -255,4 +270,22 @@ export interface ActivityConfig {
   apiBaseUrl: string;
   explorerUrl: string;
   contractAddress: string;
+}
+
+/**
+ * Parse a pool id from a route parameter.
+ *
+ * A market URL can be hand-edited or truncated (`/markets/abc`), and the old
+ * `parseInt` call turned that into `NaN`, which was then sent to the contract
+ * read API and surfaced as a confusing "Failed to Load Pool" error. Returning
+ * `null` lets the page show a dedicated "invalid link" state instead.
+ *
+ * @param raw Route parameter value
+ * @returns The pool id, or `null` when the value is not a valid pool id
+ */
+export function parsePoolId(raw: string | number | null | undefined): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const value = typeof raw === 'number' ? raw : Number.parseInt(raw, 10);
+  if (!Number.isInteger(value) || value < 0) return null;
+  return value;
 }

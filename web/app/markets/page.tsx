@@ -1,11 +1,12 @@
 'use client';
 
-import { Suspense, useCallback, useMemo } from 'react';
+import { Suspense, useCallback, useEffect, useMemo } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import Navbar from '@/components/Navbar';
 import { StatsCard } from '@/components/ui/StatsCard';
 import MarketFilterBar from "../components/MarketFilterBar";
-import MarketGrid from '@/components/MarketGrid';
+import MarketResolutionFilter from "../components/MarketResolutionFilter";
+import MarketGrid, { MARKET_GRID_CLASSES } from '@/components/MarketGrid';
 import Pagination from '@/components/Pagination';
 import { marketFiltersToParams, parseMarketFiltersFromParams } from "../lib/market-filtering";
 import type { MarketFilters } from "../lib/market-types";
@@ -13,6 +14,7 @@ import { useMarketDiscovery } from "../lib/hooks/useMarketDiscovery";
 import { useFilterPresets } from "../lib/hooks/useFilterPresets";
 import RouteErrorBoundary from "../../components/RouteErrorBoundary";
 import CompareBadge from '@/components/CompareBadge';
+import { clearMarketsPosition, getMarketsPosition, rememberMarketsHref, rememberMarketsPosition } from "../lib/market-nav";
 
 function MarketsContent() {
   const router = useRouter();
@@ -32,10 +34,20 @@ function MarketsContent() {
     [pathname, queryKey, router],
   );
 
+  const listHref = queryKey ? `${pathname}?${queryKey}` : pathname;
+
+  // #1590 — remember the filtered list so "Back to markets" on a detail page
+  // returns to the same search, filters and sort.
+  useEffect(() => {
+    rememberMarketsHref(listHref);
+  }, [listHref]);
+
   const {
     paginatedMarkets,
     isLoading,
     error,
+    refreshError,
+    isStale,
     blockHeightWarning,
     filters,
     assetOptions,
@@ -43,6 +55,7 @@ function MarketsContent() {
     pagination,
     setSearch,
     setStatusFilter,
+    setResolutionFilter,
     setAssetFilter,
     setMinVolume,
     setMaxVolume,
@@ -62,6 +75,22 @@ function MarketsContent() {
 
   const { presets, savePreset, deletePreset, canSave, maxPresets } = useFilterPresets();
 
+  useEffect(() => {
+    if (isLoading || error || pagination.totalPages === 0) return;
+    const position = getMarketsPosition(listHref);
+    if (!position) return;
+    const page = Math.min(position.page, pagination.totalPages);
+    if (pagination.currentPage !== page) {
+      setPage(page);
+      return;
+    }
+    const frame = requestAnimationFrame(() => {
+      window.scrollTo(0, position.scrollY);
+      clearMarketsPosition();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listHref, isLoading, error, pagination.currentPage, pagination.totalPages, setPage]);
+
   // Calculate filter counts for display
   const filterCounts = useMemo(() => {
     const counts = {
@@ -70,13 +99,15 @@ function MarketsContent() {
       settled: 0,
       expired: 0,
       disputed: 0,
+      deprecated: 0,
     };
 
     filteredMarkets.forEach(market => {
       // #1537 — index by the count keys that exist: 'frozen' has no card and
       // previously produced NaN, and disputed markets were counted twice
       // (once by status, once by the disputed flag).
-      if (market.status === 'active') counts.active++;
+      if (market.status === 'deprecated') counts.deprecated++;
+      else if (market.status === 'active') counts.active++;
       else if (market.status === 'settled') counts.settled++;
       else if (market.status === 'expired') counts.expired++;
       else if (market.status === 'disputed' || market.disputed) counts.disputed++;
@@ -86,13 +117,22 @@ function MarketsContent() {
   }, [filteredMarkets]);
 
   return (
-    <main className="min-h-screen bg-background text-foreground">
+    <main
+      className="min-h-screen bg-background text-foreground"
+      onClickCapture={(event) => {
+        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+        if (event.target instanceof Element && !event.target.closest('button') &&
+            event.target.closest('a[href^="/markets/"]')) {
+          rememberMarketsPosition(listHref, pagination.currentPage, window.scrollY);
+        }
+      }}
+    >
       <Navbar />
 
       <div className="pt-32 pb-20 max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         {/* Header */}
         <div className="mb-8">
-          <h1 className="text-3xl font-bold mb-2">Prediction Markets</h1>
+          <h1 className="text-2xl sm:text-3xl font-bold mb-2">Prediction Markets</h1>
           <p className="text-muted-foreground">
             Discover and participate in decentralized prediction markets on Stellar
           </p>
@@ -140,6 +180,30 @@ function MarketsContent() {
             {blockHeightWarning}
           </div>
         )}
+
+        {refreshError && (
+          <div
+            className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-yellow-500/20 bg-yellow-500/10 px-4 py-3 text-sm text-yellow-200"
+            role="status"
+            aria-live="polite"
+          >
+            <span>
+              {isStale ? 'Showing last successful market data (may be stale). ' : ''}
+              {refreshError}
+            </span>
+            <button
+              type="button"
+              onClick={retry}
+              disabled={isLoading}
+              className="rounded-lg border border-yellow-300/30 px-3 py-1.5 font-semibold hover:bg-yellow-500/10 disabled:opacity-60"
+            >
+              {isLoading ? 'Retrying…' : 'Retry'}
+            </button>
+          </div>
+        )}
+
+        {/* #1703 — Resolution-stage filter above the market list. */}
+        <MarketResolutionFilter value={filters.resolution} onChange={setResolutionFilter} />
 
         {/* Markets Grid */}
         <MarketGrid
@@ -202,11 +266,11 @@ function MarketsPageSkeleton() {
         <div className="space-y-6">
           <div className="h-5 w-32 bg-muted/40 rounded animate-pulse" />
           <ul
-            className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 sm:gap-6 list-none p-0 m-0"
+            className={MARKET_GRID_CLASSES}
             aria-hidden="true"
           >
             {Array.from({ length: 8 }).map((_, i) => (
-              <li key={i}>
+              <li key={i} className="min-w-0">
                 <div className="p-8 rounded-3xl border border-border bg-card/40 h-full flex flex-col glass animate-pulse">
                   <div className="flex justify-between items-center mb-6">
                     <div className="h-6 w-16 bg-muted rounded-full" />

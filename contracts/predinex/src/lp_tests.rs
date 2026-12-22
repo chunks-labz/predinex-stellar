@@ -222,6 +222,42 @@ fn test_set_lp_fee_allocation() {
 }
 
 #[test]
+fn settlement_fee_split_sums_to_protocol_fee() {
+    let ctx = LpCtx::new();
+    let creator = Address::generate(&ctx.env);
+    let lp = Address::generate(&ctx.env);
+    let winner = Address::generate(&ctx.env);
+    let loser = Address::generate(&ctx.env);
+    for actor in [&creator, &lp, &winner, &loser] {
+        ctx.mint(actor, 20_000_000);
+    }
+
+    let pool_id = ctx.create_pool(&creator);
+    ctx.client.deposit_liquidity(&lp, &pool_id, &10_000_000);
+    ctx.client.set_protocol_fee(&ctx.admin, &1_000);
+    ctx.client.set_lp_fee_allocation(&ctx.admin, &2_500);
+    ctx.client
+        .place_bet(&winner, &pool_id, &0, &1_000_000, &None);
+    ctx.client
+        .place_bet(&loser, &pool_id, &1, &1_000_000, &None);
+
+    ctx.env.ledger().with_mut(|ledger| ledger.timestamp = 5_000);
+    ctx.client.settle_pool(&creator, &pool_id, &0);
+    ctx.client.claim_winnings(&winner, &pool_id);
+
+    // The 10% protocol fee on a 2,000,000 pool is 200,000. Its 25% LP
+    // allocation is 50,000; the treasury receives the complementary 150,000.
+    let lp_fee = ctx
+        .env
+        .storage()
+        .persistent()
+        .get::<_, i128>(&DataKey::LpRewardPool(pool_id))
+        .unwrap_or(0);
+    let treasury_fee = ctx.client.get_treasury_balance();
+    assert_eq!(lp_fee + treasury_fee, 200_000);
+}
+
+#[test]
 fn test_set_lp_stake_boost() {
     let ctx = LpCtx::new();
     ctx.client.set_lp_stake_boost(&ctx.admin, &15_000); // 1.5x
