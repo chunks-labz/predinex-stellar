@@ -62,7 +62,13 @@ export function createObservabilityRouter(services: ObservabilityServices = defa
       return;
     }
     try {
-      const updatedAt = body.updatedAt === undefined ? undefined : Number(body.updatedAt);
+      let updatedAt: number | undefined;
+      if (body.updatedAt !== undefined) {
+        if (typeof body.updatedAt !== 'number' || !Number.isFinite(body.updatedAt)) {
+          throw new TypeError('updatedAt must be a finite numeric timestamp');
+        }
+        updatedAt = body.updatedAt;
+      }
       const data = services.oracleFreshness.recordUpdate(body.feed, updatedAt);
       res.json({ success: true, data, timestamp: new Date().toISOString() });
     } catch (error) {

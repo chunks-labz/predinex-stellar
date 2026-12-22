@@ -31,15 +31,15 @@
  * field-level `details`. Until an on-chain creator is wired in, valid
  * payloads receive 501, mirroring the referral route.
  *
- * Idempotency (#1466):
- *   POST /api/markets accepts an optional `Idempotency-Key` header. The first
- *   request with a key executes normally and its response is stored keyed by
+ * Idempotency (#1466, #1762):
+ *   POST /api/markets enforces an `Idempotency-Key` header by default. Missing
+ *   or blank keys fail with 400 `IDEMPOTENCY_KEY_REQUIRED`. The first request
+ *   with a key executes normally and its response is stored keyed by
  *   `key + caller` for a TTL window; retries with the same key and payload
  *   replay the stored response (`Idempotency-Replayed: true`), a different
  *   payload under the same key is rejected with 409
  *   `IDEMPOTENCY_KEY_CONFLICT`, and concurrent duplicates get 409
- *   `IDEMPOTENCY_REQUEST_IN_PROGRESS`. Requests without the header are
- *   unaffected.
+ *   `IDEMPOTENCY_REQUEST_IN_PROGRESS`.
  *
  * Response envelope:
  *   {
@@ -621,8 +621,10 @@ export const defaultTradeHistorySource = new UnconfiguredTradeHistorySource();
 export const defaultDisputeStore = new DisputeStore();
 
 export interface MarketsRouterOptions {
-  /** Store backing the optional `Idempotency-Key` header on POST /. */
+  /** Store backing the `Idempotency-Key` header on POST /. */
   idempotencyStore?: IdempotencyStore;
+  /** Require `Idempotency-Key` header on POST / (default true). */
+  requireIdempotencyKey?: boolean;
   /** Records failed on-chain creation attempts (#1664). */
   creationMonitor?: MarketCreationMonitor;
   /** Indexed pool dispute status & history store (#1861). */
@@ -653,6 +655,7 @@ export function createMarketsRouter(
   const router = Router();
   const idempotency = createIdempotencyMiddleware({
     store: routerOptions.idempotencyStore,
+    requireKey: routerOptions.requireIdempotencyKey ?? true,
   });
   const creationMonitor = routerOptions.creationMonitor ?? defaultMarketCreationMonitor;
   const disputeStore = routerOptions.disputeStore ?? defaultDisputeStore;

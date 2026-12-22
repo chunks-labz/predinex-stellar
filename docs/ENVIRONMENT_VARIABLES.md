@@ -76,6 +76,8 @@ Bot service configuration defaults (see [`bot/DEPLOYMENT.md`](../bot/DEPLOYMENT.
 | `WEBHOOK_RETRY_BASE_DELAY_MS` | `1000` | Base webhook backoff delay (ms) |
 | `HEALTH_CHECK_PORT` | `3000` | Health/metrics port |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn`, `error` |
+| `DISPUTE_SLA_ENABLED` | `true` | Enable scheduled stuck-dispute SLA checks |
+| `DISPUTE_SLA_SECONDS` | `86400` | Max age (seconds) for a disputed pool before alerting |
 
 ---
 

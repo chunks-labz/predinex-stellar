@@ -99,6 +99,10 @@ export interface InsurancePoolDto {
   activeCoverAmount: string;
   availableReserves: string;
   maxCapacity: string;
+  /** Max stake allowed per stake action. null/0 means unlimited. */
+  maxStake: string | null;
+  /** Derived: maxStake - totalStaked, null when uncapped. */
+  remainingCapacity: string | null;
   minSolvencyRatioBps: number;
   basePremiumRateBps: number;
   utilizationMultiplierBps: number;

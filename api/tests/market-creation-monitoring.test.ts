@@ -184,7 +184,10 @@ describe('POST /api/markets failure monitoring', () => {
     makeApp(async () => {
       throw new Error(`Error(Contract, #4) signer ${SECRET_SEED}`);
     });
-    const res = await request(app).post('/api/markets').send(body());
+    const res = await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', 'monitor-fail-1')
+      .send(body());
     expect(res.status).toBe(502);
 
     const stats = monitor.stats();
@@ -194,9 +197,15 @@ describe('POST /api/markets failure monitoring', () => {
 
   it('does not record validation errors or successful creations', async () => {
     makeApp(async (req) => ({ id: 1, title: req.title, outcomes: req.outcomes, status: 'open', expiry: req.closeTime, totalVolume: '0' }));
-    await request(app).post('/api/markets').send({ title: '', outcomes: ['Yes'], closeTime: 1 });
+    await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', 'monitor-invalid-1')
+      .send({ title: '', outcomes: ['Yes'], closeTime: 1 });
     strictRateLimiter.reset();
-    await request(app).post('/api/markets').send(body());
+    await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', 'monitor-ok-1')
+      .send(body());
     expect(monitor.stats().totalFailures).toBe(0);
   });
 
@@ -206,7 +215,10 @@ describe('POST /api/markets failure monitoring', () => {
     });
     for (let i = 0; i < 2; i++) {
       strictRateLimiter.reset();
-      await request(app).post('/api/markets').send(body());
+      await request(app)
+        .post('/api/markets')
+        .set('Idempotency-Key', `monitor-alert-${i}`)
+        .send(body());
     }
 
     const forbidden = await request(app).get('/api/markets/admin/creation-failures').set('x-api-key', USER_KEY);

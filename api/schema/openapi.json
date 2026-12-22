@@ -613,12 +613,13 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
+            "description": "Unique caller-scoped key guaranteeing at-most-once market creation.",
             "schema": {
               "type": "string",
+              "minLength": 1,
               "maxLength": 255
-            },
-            "description": "Optional caller-chosen key that makes market creation safe to retry within the TTL window."
+            }
           }
         ],
         "requestBody": {
@@ -662,7 +663,7 @@
             "description": "Market created"
           },
           "400": {
-            "description": "Invalid market parameters; error.details lists each offending field"
+            "description": "Missing/invalid Idempotency-Key (IDEMPOTENCY_KEY_REQUIRED / IDEMPOTENCY_KEY_INVALID) or invalid market parameters; error.details lists each offending field"
           },
           "409": {
             "description": "IDEMPOTENCY_KEY_CONFLICT (key reused with a different payload) or IDEMPOTENCY_REQUEST_IN_PROGRESS (concurrent duplicate)"
