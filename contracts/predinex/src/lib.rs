@@ -39,6 +39,7 @@ mod issue_1704_tests;
 mod issue_1705_tests;
 mod issue_1706_tests;
 mod issue_1744_1745_tests;
+mod issue_1860_1883_tests;
 mod lp_settlement_tests;
 mod lp_tests;
 mod multi_asset_tests;
@@ -801,6 +802,17 @@ fn emit_pool_created_from_template(env: &Env, template_id: u32, pool_id: u32) {
     );
 }
 
+/// #1860 — Dedicated event payload emitted when a pool enters `Disputed`.
+#[derive(Clone, PartialEq, Debug)]
+#[contracttype]
+pub struct PoolDisputedEvent {
+    pub pool_id: u32,
+    pub disputer: Address,
+    pub disputed_outcome: u32,
+    pub timestamp: u64,
+    pub ledger_sequence: u32,
+}
+
 fn emit_pool_disputed(env: &Env, pool_id: u32, caller: Address, disputed_outcome: u32) {
     env.events().publish(
         (
@@ -808,7 +820,13 @@ fn emit_pool_disputed(env: &Env, pool_id: u32, caller: Address, disputed_outcome
             event_version(env),
             pool_id,
         ),
-        (caller, disputed_outcome),
+        PoolDisputedEvent {
+            pool_id,
+            disputer: caller,
+            disputed_outcome,
+            timestamp: env.ledger().timestamp(),
+            ledger_sequence: env.ledger().sequence(),
+        },
     );
 }
 
@@ -1989,6 +2007,15 @@ pub struct Pool {
     /// `create_pool_from_template`; `None` for pools created directly via
     /// `create_pool` or `create_pool_with_twap_period`.
     pub template_id: Option<u32>,
+}
+
+/// #1883 — Read summary of a pool's current total stake and optional max-stake cap.
+#[derive(Clone, PartialEq, Debug)]
+#[contracttype]
+pub struct PoolStakeSummary {
+    pub pool_id: u32,
+    pub current_total: i128,
+    pub max_stake: Option<i128>,
 }
 
 #[derive(Clone)]
@@ -4995,6 +5022,154 @@ impl PredinexContract {
         )
     }
 
+    /// #1883 — Create a pool with an optional configurable maximum total stake cap.
+    /// When `max_stake` is `Some(cap)`, `cap` must be strictly positive; stakes
+    /// that would push the pool's total stake above `cap` fail with
+    /// `ContractError::PoolMaxStakeExceeded`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_pool_with_max_stake(
+        env: Env,
+        creator: Address,
+        title: String,
+        description: String,
+        outcome_a: String,
+        outcome_b: String,
+        duration: u64,
+        amount: i128,
+        deposit_deadline: Option<u64>,
+        max_stake: Option<i128>,
+    ) -> Result<u32, ContractError> {
+        if !Self::is_initialized(&env) {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
+        if let Some(cap) = max_stake {
+            if cap <= 0 {
+                return Err(ContractError::InvalidMaxStake);
+            }
+        }
+        creator.require_auth();
+        Self::collect_creator_deposit(&env, &creator, amount)?;
+
+        let mut outcomes = Vec::new(&env);
+        outcomes.push_back(outcome_a);
+        outcomes.push_back(outcome_b);
+        let pool_id = Self::create_pool_internal(
+            &env,
+            creator,
+            title,
+            description,
+            outcomes,
+            duration,
+            None,
+            env.ledger().timestamp(),
+            PoolStatus::Open,
+            DEFAULT_TWAP_PERIOD_SECS,
+            None,
+            deposit_deadline,
+        )?;
+
+        if let Some(cap) = max_stake {
+            let key = DataKey::PoolMaxStake(pool_id);
+            env.storage().persistent().set(&key, &cap);
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, POOL_BUMP_THRESHOLD, POOL_BUMP_TARGET);
+        }
+
+        Ok(pool_id)
+    }
+
+    /// #1883 — Configure or clear (`None`) the maximum total stake cap for a pool.
+    /// Callable by the contract admin or the pool creator.
+    pub fn set_pool_max_stake(
+        env: Env,
+        caller: Address,
+        pool_id: u32,
+        max_stake: Option<i128>,
+    ) -> Result<(), ContractError> {
+        if !Self::is_initialized(&env) {
+            panic_with_error!(&env, ContractError::NotInitialized);
+        }
+        caller.require_auth();
+
+        let pool = env
+            .storage()
+            .persistent()
+            .get::<_, Pool>(&DataKey::Pool(pool_id))
+            .ok_or(ContractError::PoolNotFound)?;
+
+        let is_admin = env
+            .storage()
+            .persistent()
+            .get::<_, Address>(&DataKey::Admin)
+            .map(|a| a == caller)
+            .unwrap_or(false);
+        if !is_admin && pool.creator != caller {
+            return Err(ContractError::Unauthorized);
+        }
+
+        let key = DataKey::PoolMaxStake(pool_id);
+        match max_stake {
+            Some(cap) => {
+                if cap <= 0 {
+                    return Err(ContractError::InvalidMaxStake);
+                }
+                env.storage().persistent().set(&key, &cap);
+                env.storage()
+                    .persistent()
+                    .extend_ttl(&key, POOL_BUMP_THRESHOLD, POOL_BUMP_TARGET);
+            }
+            None => {
+                env.storage().persistent().remove(&key);
+            }
+        }
+
+        env.events().publish(
+            (
+                Symbol::new(&env, "pool_max_stake_updated"),
+                event_version(&env),
+                pool_id,
+            ),
+            (caller, max_stake),
+        );
+
+        Ok(())
+    }
+
+    /// #1883 — Return the configured maximum total stake cap for a pool, if any.
+    pub fn get_pool_max_stake(env: Env, pool_id: u32) -> Result<Option<i128>, ContractError> {
+        if !env.storage().persistent().has(&DataKey::Pool(pool_id)) {
+            return Err(ContractError::PoolNotFound);
+        }
+        Ok(env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::PoolMaxStake(pool_id)))
+    }
+
+    /// #1883 — Return current total stake and optional max-stake cap for a pool.
+    pub fn get_pool_stake_status(
+        env: Env,
+        pool_id: u32,
+    ) -> Result<PoolStakeSummary, ContractError> {
+        let pool = env
+            .storage()
+            .persistent()
+            .get::<_, Pool>(&DataKey::Pool(pool_id))
+            .ok_or(ContractError::PoolNotFound)?;
+        let totals = Self::read_outcome_totals(&env, pool_id, &pool);
+        let current_total = Self::sum_totals(&totals)?;
+        let max_stake = env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::PoolMaxStake(pool_id));
+        Ok(PoolStakeSummary {
+            pool_id,
+            current_total,
+            max_stake,
+        })
+    }
+
     pub fn create_pool_with_twap_period(
         env: Env,
         creator: Address,
@@ -5637,6 +5812,16 @@ impl PredinexContract {
             .unwrap_or(DEFAULT_MAX_POOL_SIZE_STROOPS);
         if max_pool_size > 0 && new_total > max_pool_size {
             return Err(ContractError::PoolSizeLimitExceeded);
+        }
+
+        if let Some(max_stake) = env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::PoolMaxStake(pool_id))
+        {
+            if new_total > max_stake {
+                return Err(ContractError::PoolMaxStakeExceeded);
+            }
         }
 
         let token_address = env
@@ -11884,6 +12069,16 @@ impl PredinexContract {
             .unwrap_or(DEFAULT_MAX_POOL_SIZE_STROOPS);
         if max_pool_size > 0 && new_total > max_pool_size {
             return Err(ContractError::PoolSizeLimitExceeded);
+        }
+
+        if let Some(max_stake) = env
+            .storage()
+            .persistent()
+            .get::<_, i128>(&DataKey::PoolMaxStake(pool_id))
+        {
+            if new_total > max_stake {
+                return Err(ContractError::PoolMaxStakeExceeded);
+            }
         }
 
         // #615 / #1036 — Large-pool cooling threshold (mirrors single-asset place_bet).

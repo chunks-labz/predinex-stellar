@@ -255,11 +255,16 @@ Emitted when a market/pool is paused via `freeze_pool` or `pause_market`.
 - **Indexer Use:** Track market pauses, notify subscribers, update UI status badges in real time
 
 ### pool_disputed
-Emitted when a settled pool is disputed.
+Emitted once per transition when a pool enters `Disputed` status via `dispute_pool`. Normal settlement/resolution paths (`settle_pool`, `finalize_resolution`) do not emit this event.
 
 - **Topics:** `(Symbol("pool_disputed"), event_version(), pool_id: u32)`
-- **Data:** `caller: Address`
-- **Indexer Use:** Flag pool as disputed, suspend claims
+- **Data:** `PoolDisputedEvent { pool_id: u32, disputer: Address, disputed_outcome: u32, timestamp: u64, ledger_sequence: u32 }`
+  - `pool_id: u32` — Identifier of the disputed pool
+  - `disputer: Address` — Freeze admin / disputer address that initiated the dispute
+  - `disputed_outcome: u32` — Outcome index that was under review when disputed
+  - `timestamp: u64` — Ledger timestamp when the dispute transition occurred
+  - `ledger_sequence: u32` — Ledger sequence number when the dispute transition occurred
+- **Indexer Use:** Flag pool as disputed, record timestamped dispute status history, and suspend claims
 
 ### pool_unfrozen
 Emitted when a frozen or disputed pool returns to `Open`.
