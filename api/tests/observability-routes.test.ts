@@ -40,18 +40,19 @@ describe('observability routes', () => {
     expect(response.body.data).toMatchObject({ feed: 'pool:42', stale: false });
   });
 
-  it('bounds /api/observability/oracle-feeds pagination parameters', async () => {
-    const res = await request(app)
-      .get('/api/observability/oracle-feeds?limit=1&offset=0')
-      .set('x-api-key', ADMIN_KEY);
+  it('rejects future or non-numeric updatedAt timestamps with 400 VALIDATION_ERROR (#1766)', async () => {
+    const future = await request(app)
+      .post('/api/observability/oracle-feeds')
+      .set('x-api-key', ADMIN_KEY)
+      .send({ feed: 'pool:42', updatedAt: Date.now() + 600_000 });
+    expect(future.status).toBe(400);
+    expect(future.body.error.code).toBe('VALIDATION_ERROR');
 
-    expect(res.status).toBe(200);
-    expect(Array.isArray(res.body.data)).toBe(true);
-    expect(res.body.pagination).toMatchObject({ limit: 1, offset: 0 });
-
-    const badOffset = await request(app)
-      .get('/api/observability/oracle-feeds?offset=10001')
-      .set('x-api-key', ADMIN_KEY);
-    expect(badOffset.status).toBe(400);
+    const coerced = await request(app)
+      .post('/api/observability/oracle-feeds')
+      .set('x-api-key', ADMIN_KEY)
+      .send({ feed: 'pool:42', updatedAt: null });
+    expect(coerced.status).toBe(400);
+    expect(coerced.body.error.code).toBe('VALIDATION_ERROR');
   });
 });

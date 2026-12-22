@@ -214,6 +214,10 @@ export interface Pool {
   totalB: number;
   minBet?: number;
   maxBet?: number;
+  /** Optional per-pool stake cap (stroops/base units). null/undefined = uncapped. */
+  maxStake?: number | string | null;
+  /** Derived remaining stake capacity (stroops/base units). null/undefined = uncapped. */
+  remainingStakeCapacity?: number | string | null;
   settled: boolean;
   winningOutcome: number | undefined;
   expiry: number;

@@ -202,6 +202,16 @@ export default function MarketCard({ market }: MarketCardProps) {
             </div>
           )}
 
+          {/* Dispute banner */}
+          {market.status === 'disputed' && (
+            <div className="flex items-center gap-2 px-3 py-2 bg-orange-500/10 border border-orange-500/20 rounded-lg">
+              <AlertTriangle className="w-4 h-4 text-orange-400 shrink-0" aria-hidden="true" />
+              <span className="text-xs font-medium text-orange-300">
+                Under dispute — actions paused
+              </span>
+            </div>
+          )}
+
           {/* Resolution outcome banner — issue 1629 */}
           {market.status === 'settled' && market.winningOutcome !== undefined && market.winningOutcome !== null && (
             <div className="flex items-center gap-2 px-3 py-2 bg-green-500/10 border border-green-500/20 rounded-lg">

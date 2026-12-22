@@ -19,9 +19,8 @@ import {
 import type { BotConfig } from "./config.js";
 import type { Pool, PoolStatus } from "./types.js";
 import { logger } from "./logger.js";
-import { withRetry } from "./retry.js";
-import { observeRpcCall } from "./rpc-metrics.js";
-import { withRpcTimeout } from "./upstream.js";
+import { RetryBudget, withRetry } from "./retry.js";
+import { observeRpcCall, recordRpcRetry } from "./rpc-metrics.js";
 
 /** Maximum ledger sequence validity window for simulation txns (5 min at ~5s/ledger) */
 const SIMULATE_TIMEOUT_SECS = 60;
@@ -40,6 +39,7 @@ async function simulateContractCall(
   args: xdr.ScVal[],
   config: BotConfig,
   withRpcConcurrency: <T>(fn: () => Promise<T>) => Promise<T> = async (fn) => fn(),
+  retryBudget?: RetryBudget,
 ): Promise<unknown> {
   return withRetry(
     async () => {
@@ -91,6 +91,8 @@ async function simulateContractCall(
       maxRetries: config.maxRetries,
       baseDelayMs: config.retryBaseDelayMs,
       label: `simulateContractCall [${functionName}]`,
+      retryBudget,
+      onRetryAttempt: (outcome) => recordRpcRetry("simulateTransaction", outcome),
       shouldRetry: (err) => {
         const msg = String(err);
         return (
@@ -119,6 +121,7 @@ export class ContractClient {
   /** Bounds concurrent in-flight RPC requests to avoid subscription/connection overload. */
   private rpcInFlight = 0;
   private readonly rpcWaitQueue: Array<() => void> = [];
+  private readonly rpcRetryBudget: RetryBudget;
 
   constructor(config: BotConfig) {
     this.config = config;
@@ -127,8 +130,16 @@ export class ContractClient {
     });
     this.networkPassphrase = config.networkPassphrase;
     this.contractId = config.contractId;
+    this.rpcRetryBudget = new RetryBudget({
+      maxRetriesPerWindow: config.rpcRetryBudgetMax,
+      windowMs: config.rpcRetryBudgetWindowMs,
+    });
     // Use public key for simulation source
     this.sourcePublicKey = config.botPublicKey;
+  }
+
+  getRetryBudgetSnapshot() {
+    return this.rpcRetryBudget.snapshot();
   }
 
   private async withRpcConcurrency<T>(fn: () => Promise<T>): Promise<T> {
@@ -330,6 +341,31 @@ export class ContractClient {
         error: String(err),
         ...(errorCode ? { errorCode } : {}),
       };
+    }
+  }
+
+  /**
+   * Return the per-user position cap (stake cap) for a pool in stroops.
+   *
+   * Returns 0n when the pool has no cap configured.  Wraps the on-chain
+   * `get_pool_position_cap` view function. (#1890)
+   */
+  async getPoolPositionCap(poolId: number): Promise<bigint> {
+    try {
+      const result = await simulateContractCall(
+        this.server,
+        this.networkPassphrase,
+        this.contractId,
+        this.sourcePublicKey,
+        "get_pool_position_cap",
+        [nativeToScVal(poolId, { type: "u32" })],
+        this.config,
+      );
+      if (typeof result === "bigint") return result;
+      if (typeof result === "number") return BigInt(result);
+      return 0n;
+    } catch {
+      return 0n;
     }
   }
 }

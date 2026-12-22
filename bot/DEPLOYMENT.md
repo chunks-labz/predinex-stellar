@@ -65,6 +65,8 @@ DRY_RUN=true npm start
 | `WEBHOOK_TIMEOUT_MS` | — | `10000` | Timeout for one webhook delivery attempt |
 | `WEBHOOK_MAX_RETRIES` | — | `3` | Total webhook delivery attempts, including the first |
 | `WEBHOOK_RETRY_BASE_DELAY_MS` | — | `1000` | Base delay (ms) for webhook exponential backoff |
+| `DISPUTE_SLA_ENABLED` | — | `true` | Enable scheduled stuck-dispute SLA checks |
+| `DISPUTE_SLA_SECONDS` | — | `86400` | Max age in seconds before a disputed pool triggers an SLA alert |
 | `LOG_LEVEL` | — | `info` | `debug`, `info`, `warn`, `error` |
 | `BOT_COMMAND_SECRET` | — | — | HMAC-SHA256 secret for verifying signed admin commands (≥ 16 chars). Set this in production to reject unsigned control requests. |
 

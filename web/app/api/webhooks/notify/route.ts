@@ -21,6 +21,8 @@
 
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { logger } from '@/app/lib/logger';
+import { withRequestCorrelation } from '@/app/lib/request-correlation';
 import { getRuntimeConfig } from '@/app/lib/runtime-config';
 
 export const runtime = 'nodejs';
@@ -248,6 +250,7 @@ async function signPayload(payload: string, secret: string): Promise<string> {
 // ---------------------------------------------------------------------------
 
 export async function POST(request: Request): Promise<NextResponse> {
+  return withRequestCorrelation(request, async (correlation) => {
   const config = getRuntimeConfig();
   const webhook = config.webhook;
 
@@ -259,7 +262,7 @@ export async function POST(request: Request): Promise<NextResponse> {
   // never inlined into the browser bundle.
   const secret = process.env.WEBHOOK_SECRET;
   if (!secret) {
-    console.error('[webhook] WEBHOOK_SECRET is not configured; refusing to deliver');
+    logger.error('WEBHOOK_SECRET is not configured; refusing to deliver', 'webhook');
     return NextResponse.json({ delivered: false, reason: 'server_misconfigured' }, { status: 503 });
   }
 
@@ -327,12 +330,17 @@ export async function POST(request: Request): Promise<NextResponse> {
         'X-Predinex-Signature': `sha256=${signature}`,
         'X-Predinex-Event': event.event,
         'X-Predinex-Event-Id': event.eventId,
+        'X-Correlation-ID': correlation.correlationId,
+        'X-Request-ID': correlation.requestId ?? correlation.correlationId,
       },
       body: payload,
     });
 
     if (!response.ok) {
-      console.error(`[webhook] destination responded ${response.status} for ${event.eventId}`);
+      logger.error('destination responded with error status', 'webhook', {
+        status: response.status,
+        eventId: event.eventId,
+      });
       // Release the claim so a later retry is not permanently suppressed.
       recentlySeen.delete(event.eventId);
       return NextResponse.json(
@@ -344,7 +352,8 @@ export async function POST(request: Request): Promise<NextResponse> {
     return NextResponse.json({ delivered: true, statusCode: response.status, deduplicated: false });
   } catch (error) {
     recentlySeen.delete(event.eventId);
-    console.error('[webhook] delivery failed:', error);
+    logger.error('webhook delivery failed', 'webhook', { error: String(error) });
     return NextResponse.json({ delivered: false, error: 'delivery_failed' }, { status: 502 });
   }
+  });
 }

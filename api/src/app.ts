@@ -103,12 +103,13 @@ export function createApp(tradeHistorySource?: TradeHistorySource): Express {
   app.disable('x-powered-by');
   app.use(helmet());
 
-  // 1. Install CORS middleware ahead of all routes (explicit allowlist, no '*').
-  app.use(corsMiddleware);
-
-  // 2. Correlation context + structured access logging (see #1491). Installed
-  //    before body parsing so validation errors are correlated too.
+  // 1. Correlation context + structured access logging (see #1491, #1767).
+  //    Installed first so CORS, auth, rate-limit, and body-parser rejections
+  //    all log with the active correlationId and echo correlation headers.
   app.use(requestContextMiddleware);
+
+  // 2. Install CORS middleware ahead of routes (explicit allowlist, no '*').
+  app.use(corsMiddleware);
 
   // 3. Request body parsing.
   // Skip pre-parsing for webhook endpoints so HMAC signature verification inspects

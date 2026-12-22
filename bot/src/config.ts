@@ -54,6 +54,12 @@ export interface BotConfig {
   /** Volume bonus percentage (0â€“100) applied to calculateVolumeBonus. */
   volumeBonusPercent: number;
 
+  // Dispute SLA alerting
+  /** Enable the disputed-pool SLA monitor. */
+  disputeSlaEnabled: boolean;
+  /** Max age (seconds) for a disputed pool before alerting. */
+  disputeSlaSeconds: number;
+
   // Oracle resolution
   /** Base URL of the external resolution oracle (e.g. https://oracle.example.com). Null = disabled. */
   oracleUrl: string | null;
@@ -86,6 +92,10 @@ export interface BotConfig {
   // Retry
   maxRetries: number;
   retryBaseDelayMs: number;
+  /** Maximum Stellar RPC retries allowed within rpcRetryBudgetWindowMs (#1763). */
+  rpcRetryBudgetMax?: number;
+  /** Sliding window length in ms for the Stellar RPC retry budget (#1763). */
+  rpcRetryBudgetWindowMs?: number;
 
   // Notifications
   webhookUrl: string | null;
@@ -246,6 +256,15 @@ export function loadConfig(): BotConfig {
     errors.push(`VOLUME_BONUS_PERCENT must be an integer between 0 and 100`);
   }
 
+  // Dispute SLA monitor: alerts when a pool stays disputed longer than threshold.
+  const disputeSlaEnabled =
+    optionalEnv("DISPUTE_SLA_ENABLED", "true").toLowerCase() === "true";
+  const disputeSlaSeconds = parsePositiveInt(
+    optionalEnv("DISPUTE_SLA_SECONDS", String(24 * 60 * 60)),
+    "DISPUTE_SLA_SECONDS",
+    errors,
+  );
+
   const oracleUrl = process.env["ORACLE_URL"]?.trim() || null;
   const oracleSecret = process.env["ORACLE_SECRET"]?.trim() || null;
   const oracleFallbackToDefault =
@@ -300,6 +319,12 @@ export function loadConfig(): BotConfig {
 
   const maxRetries = parsePositiveInt(optionalEnv("MAX_RETRIES", "3"), "MAX_RETRIES", errors);
   const retryBaseDelayMs = parsePositiveInt(optionalEnv("RETRY_BASE_DELAY_MS", "1000"), "RETRY_BASE_DELAY_MS", errors);
+  const rpcRetryBudgetMax = parsePositiveInt(optionalEnv("RPC_RETRY_BUDGET_MAX", "30"), "RPC_RETRY_BUDGET_MAX", errors);
+  const rpcRetryBudgetWindowMs = parsePositiveInt(
+    optionalEnv("RPC_RETRY_BUDGET_WINDOW_MS", "60000"),
+    "RPC_RETRY_BUDGET_WINDOW_MS",
+    errors,
+  );
 
   const webhookUrl = process.env["WEBHOOK_URL"]?.trim() || null;
   if (webhookUrl !== null) {
@@ -385,6 +410,8 @@ export function loadConfig(): BotConfig {
     autoSettleEnabled,
     defaultWinningOutcome,
     volumeBonusPercent,
+    disputeSlaEnabled,
+    disputeSlaSeconds,
     oracleUrl,
     oracleSecret,
     oracleFallbackToDefault,
@@ -400,6 +427,8 @@ export function loadConfig(): BotConfig {
     txPollMaxAttempts,
     maxRetries,
     retryBaseDelayMs,
+    rpcRetryBudgetMax,
+    rpcRetryBudgetWindowMs,
     webhookUrl,
     webhookSecret,
     ...(webhookConsumerName ? { webhookConsumerName } : {}),

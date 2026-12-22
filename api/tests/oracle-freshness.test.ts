@@ -84,4 +84,10 @@ describe('OracleFreshnessMonitor', () => {
     expect(metrics).toContain('predinex_oracle_feed_stale{feed="pair:XLM/USDC"} 0');
     expect(metrics).toContain('predinex_oracle_feed_freshness_threshold_seconds 900');
   });
+
+  it('rejects negative, non-finite, and far-future feed update timestamps (#1766)', () => {
+    expect(() => monitor.recordUpdate('pool:10', -1)).toThrow(TypeError);
+    expect(() => monitor.recordUpdate('pool:10', Number.NaN)).toThrow(TypeError);
+    expect(() => monitor.recordUpdate('pool:10', clock + 120_000)).toThrow(/future/);
+  });
 });

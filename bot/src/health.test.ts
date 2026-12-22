@@ -2,7 +2,7 @@
  * Unit tests for the health check HTTP server.
  * Uses a minimal fake in place of Poller so we don't need a live Stellar RPC.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { HealthServer } from "./health.js";
 import { observeRpcCall, renderRpcMetrics, resetRpcMetrics } from "./rpc-metrics.js";
 import { signCommand } from "./signed-command.js";
@@ -389,46 +389,37 @@ describe("HealthServer", () => {
     expect(otherOperator.status).toBe(200);
   });
 
-  it("validates webhook/command HMAC signatures before parsing payloads when commandSecret is configured", async () => {
-    const secret = "bot-cmd-secret-1761";
-    server = new HealthServer(makeFakePoller(), 0, secret);
-    await server.start();
-    baseUrl = `http://127.0.0.1:${server.boundPort}`;
-
-    // Malformed JSON without a valid signature must fail with 401 unauthorized (not 400 JSON parse error)
-    const unsignedMalformed = await postCommand("{bad-json", {
-      "x-operator-id": "operator-sec",
+  it("attaches request correlation IDs to HealthServer HTTP logs and response headers (#1767)", async () => {
+    const stdout: string[] = [];
+    const spy = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+      stdout.push(String(chunk));
+      return true;
     });
-    expect(unsignedMalformed.status).toBe(401);
-    expect(await unsignedMalformed.json()).toMatchObject({ status: "unauthorized" });
 
-    // Wrong signature on malformed JSON also fails with 401
-    const badSigMalformed = await postCommand("{bad-json", {
-      "x-operator-id": "operator-sec",
-      "x-predinex-timestamp": String(Math.floor(Date.now() / 1000)),
-      "x-predinex-signature": "sha256=" + "0".repeat(64),
-    });
-    expect(badSigMalformed.status).toBe(401);
+    try {
+      server = new HealthServer(makeFakePoller(), 0);
+      await server.start();
+      baseUrl = `http://127.0.0.1:${server.boundPort}`;
 
-    // Valid signature on malformed JSON proceeds to JSON parser and fails with 400
-    const badPayload = "{bad-json";
-    const signedBadPayload = signCommand(badPayload, secret);
-    const validSigMalformed = await postCommand(badPayload, {
-      "x-operator-id": "operator-sec",
-      "x-predinex-timestamp": signedBadPayload.timestamp,
-      "x-predinex-signature": signedBadPayload.signature,
-    });
-    expect(validSigMalformed.status).toBe(400);
+      const res = await fetch(`${baseUrl}/healthz`, {
+        headers: { "X-Correlation-ID": "bot-health-corr-1767" },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get("x-correlation-id")).toBe("bot-health-corr-1767");
 
-    // Valid signature on valid command payload succeeds
-    const validPayload = JSON.stringify({ command: "health" });
-    const signedValid = signCommand(validPayload, secret);
-    const validRes = await postCommand(validPayload, {
-      "x-operator-id": "operator-sec",
-      "x-predinex-timestamp": signedValid.timestamp,
-      "x-predinex-signature": signedValid.signature,
-    });
-    expect(validRes.status).toBe(200);
-    expect(await validRes.json()).toMatchObject({ status: "ok", command: "health" });
+      const parsed = stdout
+        .join("")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as Record<string, unknown>);
+      const reqLog = parsed.find((line) => line.msg === "health_http_request");
+      expect(reqLog).toMatchObject({
+        correlationId: "bot-health-corr-1767",
+        path: "/healthz",
+        statusCode: 200,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

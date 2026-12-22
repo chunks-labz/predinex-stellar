@@ -29,8 +29,8 @@ import {
 import type { BotConfig } from "./config.js";
 import type { SettlementAttempt } from "./types.js";
 import { logger } from "./logger.js";
-import { withRetry } from "./retry.js";
-import { observeRpcCall } from "./rpc-metrics.js";
+import { RetryBudget, RetryBudgetExhaustedError, withRetry } from "./retry.js";
+import { observeRpcCall, recordRpcRetry } from "./rpc-metrics.js";
 import { withWorkerSpan } from "./tracing.js";
 import { withRpcTimeout } from "./upstream.js";
 
@@ -319,6 +319,7 @@ export class Executor {
    * overlapping settleAll() calls cannot submit a second job for it.
    */
   private readonly inFlightPoolIds = new Set<number>();
+  private readonly rpcRetryBudget: RetryBudget;
 
   constructor(config: BotConfig) {
     this.server = new rpc.Server(config.rpcUrl, {
@@ -326,6 +327,10 @@ export class Executor {
     });
     this.keypair = Keypair.fromSecret(config.botSecretKey);
     this.config = config;
+    this.rpcRetryBudget = new RetryBudget({
+      maxRetriesPerWindow: config.rpcRetryBudgetMax,
+      windowMs: config.rpcRetryBudgetWindowMs,
+    });
   }
 
   /**
@@ -471,11 +476,13 @@ export class Executor {
           maxRetries,
           baseDelayMs: retryBaseDelayMs,
           label: `settle_pools batch [${batch.map((c) => c.poolId).join(",")}]`,
+          retryBudget: this.rpcRetryBudget,
+          onRetryAttempt: (outcome) => recordRpcRetry("sendTransaction", outcome),
           // Don't retry simulation errors — they indicate invalid arguments
           // Don't retry PoolAlreadySettled — another instance settled it first
           // Don't retry after submission when confirmation is ambiguous, or
           // after an explicit shutdown abort.
-          shouldRetry: shouldRetrySettlement,
+          shouldRetry: (err) => !(err instanceof RetryBudgetExhaustedError) && shouldRetrySettlement(err),
         },
       );
 

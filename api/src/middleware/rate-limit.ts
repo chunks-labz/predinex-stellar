@@ -9,6 +9,8 @@
 
 import { createHash } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { logger } from '../lib/logger.js';
+import { getRequestCorrelationId } from './request-context.js';
 
 export interface RateLimitOptions {
   windowMs: number;
@@ -205,6 +207,11 @@ export function createRateLimitMiddleware(
     if (!result.allowed) {
       // RFC 9110 §10.2.3: delay-seconds; never advertise 0 for a throttled call.
       const retryAfter = Math.max(1, resetSecs);
+      const correlationId = getRequestCorrelationId(res);
+      logger.warn('rate_limit_exceeded', {
+        limit: result.limit,
+        retryAfter,
+      });
       res.setHeader('Retry-After', String(retryAfter));
       res.status(429).json({
         success: false,
@@ -212,6 +219,7 @@ export function createRateLimitMiddleware(
           code: 'RATE_LIMITED',
           message: 'Too many requests, please retry later',
           retryAfter,
+          ...(correlationId ? { correlationId } : {}),
         },
         timestamp: new Date().toISOString(),
       });

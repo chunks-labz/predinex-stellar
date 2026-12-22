@@ -25,55 +25,10 @@ import {
 } from '../middleware/rate-limit.js';
 import { withSpan } from '../middleware/tracing.js';
 import {
-  RPC_TIMEOUT_ERROR_CODE,
-  isRpcTimeoutError,
-  sendRpcTimeoutResponse,
-  withRpcTimeout,
-} from '../lib/rpc-errors.js';
-
-function toEmergencyFailure(error: unknown): {
-  success: false;
-  error: string;
-  errorCode?: typeof RPC_TIMEOUT_ERROR_CODE;
-} {
-  const message = error instanceof Error ? error.message : String(error);
-  return isRpcTimeoutError(error)
-    ? { success: false, error: message, errorCode: RPC_TIMEOUT_ERROR_CODE }
-    : { success: false, error: message };
-}
-
-function sendEmergencyFailure(
-  res: any,
-  resultOrError: { error?: string; errorCode?: string; success?: boolean } | unknown,
-  statusCode: number = 500
-): void {
-  if (
-    resultOrError &&
-    typeof resultOrError === 'object' &&
-    (resultOrError as { errorCode?: string }).errorCode === RPC_TIMEOUT_ERROR_CODE
-  ) {
-    const message =
-      (resultOrError as { error?: string }).error || 'Stellar RPC request timed out';
-    sendRpcTimeoutResponse(
-      res,
-      Object.assign(new Error(message), { code: RPC_TIMEOUT_ERROR_CODE })
-    );
-    return;
-  }
-  if (sendRpcTimeoutResponse(res, resultOrError)) {
-    return;
-  }
-  if (resultOrError && typeof resultOrError === 'object' && 'success' in resultOrError) {
-    res.status(statusCode).json(resultOrError);
-    return;
-  }
-  const message =
-    resultOrError instanceof Error ? resultOrError.message : String(resultOrError);
-  res.status(statusCode).json({
-    success: false,
-    error: message,
-  });
-}
+  RetryBudget,
+  sharedStellarRpcRetryBudget,
+  withRpcRetryBudget,
+} from '../lib/rpc-retry.js';
 
 /**
  * Validates and checks RPC URL against network allowlist and blocks private IP / metadata addresses (SSRF protection).
@@ -227,16 +182,19 @@ export class EmergencyWithdrawalService {
   private rpcServer: SorobanRpc.Server;
   private contractId: string;
   private networkPassphrase: string;
+  private retryBudget: RetryBudget;
 
   constructor(
     rpcUrl: string,
     contractId: string,
-    networkPassphrase: string = 'Test SDF Network ; September 2015'
+    networkPassphrase: string = 'Test SDF Network ; September 2015',
+    retryBudget: RetryBudget = sharedStellarRpcRetryBudget
   ) {
     const validatedUrl = validateRpcUrl(rpcUrl);
     this.rpcServer = new SorobanRpc.Server(validatedUrl);
     this.contractId = contractId;
     this.networkPassphrase = networkPassphrase;
+    this.retryBudget = retryBudget;
   }
 
   /**
@@ -270,10 +228,11 @@ export class EmergencyWithdrawalService {
           throw new Error('Unauthorized: Keypair public key does not match configured contract admin');
         }
 
-        const sourceAccount = await withRpcTimeout(
-          `emergency.${method}.getAccount`,
-          () => this.rpcServer.getAccount(adminPublicKey)
-        );
+        const sourceAccount = await withRpcRetryBudget({
+          operation: `rpc.getAccount.${method}`,
+          budget: this.retryBudget,
+          fn: () => this.rpcServer.getAccount(adminPublicKey),
+        });
         const contract = new Contract(this.contractId);
         const tx = new TransactionBuilder(sourceAccount, {
           fee: '1000',
@@ -283,10 +242,11 @@ export class EmergencyWithdrawalService {
           .setTimeout(60)
           .build();
 
-        const simulation: any = await withRpcTimeout(
-          `emergency.${method}.simulateTransaction`,
-          () => this.rpcServer.simulateTransaction(tx)
-        );
+        const simulation: any = await withRpcRetryBudget({
+          operation: `rpc.simulateTransaction.${method}`,
+          budget: this.retryBudget,
+          fn: () => this.rpcServer.simulateTransaction(tx),
+        });
         const api: any = (SorobanRpc as any)?.Api;
         const isSimError =
           typeof api?.isSimulationError === 'function'

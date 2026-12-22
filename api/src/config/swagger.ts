@@ -749,6 +749,15 @@ export const openApiDoc = {
               'Optional caller-chosen key that makes market creation safe to retry within the TTL window.',
           },
         ],
+        parameters: [
+          {
+            name: 'Idempotency-Key',
+            in: 'header',
+            required: true,
+            description: 'Unique caller-scoped key guaranteeing at-most-once market creation.',
+            schema: { type: 'string', minLength: 1, maxLength: 255 },
+          },
+        ],
         requestBody: {
           required: true,
           content: {
@@ -776,7 +785,10 @@ export const openApiDoc = {
         },
         responses: {
           '201': { description: 'Market created' },
-          '400': { description: 'Invalid market parameters; error.details lists each offending field' },
+          '400': {
+            description:
+              'Missing/invalid Idempotency-Key (IDEMPOTENCY_KEY_REQUIRED / IDEMPOTENCY_KEY_INVALID) or invalid market parameters; error.details lists each offending field',
+          },
           '409': {
             description:
               'IDEMPOTENCY_KEY_CONFLICT (key reused with a different payload) or ' +
