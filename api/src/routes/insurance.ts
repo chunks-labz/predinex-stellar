@@ -27,10 +27,10 @@ export class InsuranceRouteHandler {
     this.engine = engine || new InsuranceEngine();
   }
 
-  public handleListPools(): ApiResponse<InsurancePoolDto[]> {
+  public handleListPools(asset?: string): ApiResponse<InsurancePoolDto[]> {
     return {
       success: true,
-      data: this.engine.listPools(),
+      data: this.engine.listPools(asset),
       timestamp: Date.now(),
     };
   }
@@ -191,7 +191,9 @@ insuranceRouter.get('/health', (_req: Request, res: Response) => {
 });
 
 insuranceRouter.get('/pools', (req: Request, res: Response) => {
-  res.json(handler.handleListPools());
+  const rawAsset = req.query.asset;
+  const asset = typeof rawAsset === 'string' && rawAsset.trim().length > 0 ? rawAsset : undefined;
+  res.json(handler.handleListPools(asset));
 });
 
 insuranceRouter.post('/quote', strictRateLimitMiddleware, (req: Request, res: Response) => {

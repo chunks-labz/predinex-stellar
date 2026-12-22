@@ -6,9 +6,15 @@ import {
   hasActivePoolFilters,
   parsePoolFiltersFromParams,
   poolFiltersToParams,
+  DEFAULT_POOL_FILTERS,
   type PoolLike,
+  type PoolListFilters,
 } from '../../app/lib/pool-list-filtering';
 import type { ProcessedMarket } from '../../app/lib/market-types';
+
+function filters(overrides: Partial<PoolListFilters> = {}): PoolListFilters {
+  return { ...DEFAULT_POOL_FILTERS, ...overrides };
+}
 
 function pool(overrides: Partial<PoolLike>): PoolLike {
   return {
@@ -28,6 +34,7 @@ function pool(overrides: Partial<PoolLike>): PoolLike {
     participantCount: 2,
     assetType: 'XLM',
     disputed: false,
+    winningOutcome: null,
     ...overrides,
   };
 }
@@ -53,25 +60,25 @@ describe('filterPools', () => {
   ];
 
   it('filters by status', () => {
-    expect(filterPools(pools, { search: '', status: 'resolved' }).map((p) => p.poolId)).toEqual([2]);
-    expect(filterPools(pools, { search: '', status: 'cancelled' }).map((p) => p.poolId)).toEqual([3]);
-    expect(filterPools(pools, { search: '', status: 'active' }).map((p) => p.poolId)).toEqual([1]);
+    expect(filterPools(pools, filters({ status: 'resolved' })).map((p) => p.poolId)).toEqual([2]);
+    expect(filterPools(pools, filters({ status: 'cancelled' })).map((p) => p.poolId)).toEqual([3]);
+    expect(filterPools(pools, filters({ status: 'active' })).map((p) => p.poolId)).toEqual([1]);
   });
 
   it('searches across title and description, case-insensitively', () => {
     // pool 2 matches on description ("btc hedge"), others on title.
-    const ids = filterPools(pools, { search: 'BTC', status: 'all' }).map((p) => p.poolId);
+    const ids = filterPools(pools, filters({ search: 'BTC' })).map((p) => p.poolId);
     expect(ids).toEqual([4, 1, 2, 3]); // newest-first by createdAt (40, 30, 20, 10)
   });
 
   it('combines status and search', () => {
     expect(
-      filterPools(pools, { search: 'btc', status: 'expired' }).map((p) => p.poolId),
+      filterPools(pools, filters({ search: 'btc', status: 'expired' })).map((p) => p.poolId),
     ).toEqual([4]);
   });
 
   it('returns newest pools first', () => {
-    expect(filterPools(pools, { search: '', status: 'all' }).map((p) => p.poolId)).toEqual([
+    expect(filterPools(pools, filters()).map((p) => p.poolId)).toEqual([
       4, 1, 2, 3,
     ]);
   });
@@ -90,9 +97,11 @@ describe('countPoolsByStatus', () => {
 });
 
 describe('URL query param round-trip', () => {
-  it('parses status and q params', () => {
-    const filters = parsePoolFiltersFromParams(new URLSearchParams('status=resolved&q=btc'));
-    expect(filters).toEqual({ search: 'btc', status: 'resolved' });
+  it('parses status and q params with defaults for absent filters', () => {
+    const parsed = parsePoolFiltersFromParams(new URLSearchParams('status=resolved&q=btc'));
+    expect(parsed).toEqual(
+      filters({ search: 'btc', status: 'resolved' }),
+    );
   });
 
   it('ignores unknown status values', () => {
@@ -101,15 +110,33 @@ describe('URL query param round-trip', () => {
   });
 
   it('serialises non-default filters and omits defaults', () => {
-    expect(poolFiltersToParams({ search: 'btc', status: 'active' }).toString()).toBe(
+    expect(poolFiltersToParams(filters({ search: 'btc', status: 'active' })).toString()).toBe(
       'q=btc&status=active',
     );
-    expect(poolFiltersToParams({ search: '', status: 'all' }).toString()).toBe('');
+    expect(poolFiltersToParams(filters()).toString()).toBe('');
+  });
+
+  it('round-trips categories, tags, and cross-chain filters without losing state', () => {
+    const state = filters({
+      search: 'btc',
+      status: 'active',
+      categories: ['crypto', 'politics'],
+      tags: ['halving', 'election'],
+      crossChainOnly: true,
+    });
+
+    const params = poolFiltersToParams(state);
+    expect(params.toString()).toBe(
+      'q=btc&status=active&categories=crypto%2Cpolitics&tags=halving%2Celection&crosschain=1',
+    );
+    expect(parsePoolFiltersFromParams(params)).toEqual(state);
   });
 
   it('reports whether any filter is active', () => {
-    expect(hasActivePoolFilters({ search: '', status: 'all' })).toBe(false);
-    expect(hasActivePoolFilters({ search: 'x', status: 'all' })).toBe(true);
-    expect(hasActivePoolFilters({ search: '', status: 'expired' })).toBe(true);
+    expect(hasActivePoolFilters(filters())).toBe(false);
+    expect(hasActivePoolFilters(filters({ search: 'x' }))).toBe(true);
+    expect(hasActivePoolFilters(filters({ status: 'expired' }))).toBe(true);
+    expect(hasActivePoolFilters(filters({ categories: ['crypto'] }))).toBe(true);
+    expect(hasActivePoolFilters(filters({ crossChainOnly: true }))).toBe(true);
   });
 });

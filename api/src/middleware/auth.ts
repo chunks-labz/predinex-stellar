@@ -10,6 +10,8 @@
 
 import { createHmac, timingSafeEqual } from 'crypto';
 import type { NextFunction, Request, Response } from 'express';
+import { logger } from '../lib/logger.js';
+import { getRequestCorrelationId } from './request-context.js';
 
 export type UserRole = 'User' | 'ComplianceOfficer' | 'Assessor' | 'Admin';
 
@@ -214,11 +216,17 @@ export function requireRole(roles: UserRole[]) {
     (req as any).auth = ctx;
     
     if (!roles.includes(ctx.role)) {
+      const correlationId = getRequestCorrelationId(res);
+      logger.warn('auth_unauthorized', {
+        requiredRoles: roles,
+        actualRole: ctx.role,
+      });
       res.status(401).json({
         success: false,
         error: {
           code: 'UNAUTHORIZED',
           message: `Requires one of roles: ${roles.join(', ')}`,
+          ...(correlationId ? { correlationId } : {}),
         },
         timestamp: new Date().toISOString(),
       });

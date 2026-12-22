@@ -13,6 +13,7 @@ import {
   RiskTier,
   SolvencyAuditDto,
 } from '../types/index.js';
+import { normalizeAssetIdentifier } from '../lib/asset.js';
 
 export class InsuranceEngine {
   private pools = new Map<number, InsurancePoolDto>();
@@ -39,16 +40,25 @@ export class InsuranceEngine {
   }
 
   public createPool(pool: InsurancePoolDto): InsurancePoolDto {
-    this.pools.set(pool.poolId, pool);
-    return pool;
+    const normalized: InsurancePoolDto = {
+      ...pool,
+      underwritingAsset: normalizeAssetIdentifier(pool.underwritingAsset),
+    };
+    this.pools.set(normalized.poolId, normalized);
+    return normalized;
   }
 
   public getPool(poolId: number): InsurancePoolDto | undefined {
     return this.pools.get(poolId);
   }
 
-  public listPools(): InsurancePoolDto[] {
-    return Array.from(this.pools.values());
+  public listPools(asset?: string): InsurancePoolDto[] {
+    const all = Array.from(this.pools.values());
+    if (!asset) {
+      return all;
+    }
+    const targetAsset = normalizeAssetIdentifier(asset);
+    return all.filter((pool) => normalizeAssetIdentifier(pool.underwritingAsset) === targetAsset);
   }
 
   public generateQuote(request: InsuranceQuoteRequest, now: number = Date.now()): InsuranceQuoteResponse {

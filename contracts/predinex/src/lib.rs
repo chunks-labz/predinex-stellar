@@ -34,14 +34,21 @@ mod fuzz;
 mod fuzz_tests;
 mod integration_tests;
 mod issue_1621_1624_tests;
+mod issue_1865_tests;
+mod issue_1704_tests;
+mod issue_1705_tests;
+mod issue_1706_tests;
+mod issue_1744_1745_tests;
 mod lp_settlement_tests;
 mod lp_tests;
 mod multi_asset_tests;
 mod multi_outcome_tests;
 mod multi_user_tests;
 mod pause_guard_tests;
+mod pause_guard_mutation_tests;
 mod pause_tests;
 mod pool_categories_tests;
+mod pool_stake_cap_tests;
 mod protocol_fee_tests;
 mod resolver_tests;
 mod settlement_tests;
@@ -1068,6 +1075,19 @@ fn event_version(env: &Env) -> Symbol {
     Symbol::new(env, EVENT_SCHEMA_VERSION)
 }
 
+fn pool_status_code(status: &PoolStatus) -> u32 {
+    match status {
+        PoolStatus::Open => 0,
+        PoolStatus::Settled(_) => 1,
+        PoolStatus::Voided => 2,
+        PoolStatus::Frozen => 3,
+        PoolStatus::Disputed => 4,
+        PoolStatus::Cancelled => 5,
+        PoolStatus::Scheduled(_) => 6,
+        PoolStatus::ResolutionPending(_) => 7,
+    }
+}
+
 /// #1621 — Emit one normalized, indexable event for every persisted market
 /// lifecycle transition. The four topics are event name, schema version,
 /// pool id, and action; the payload carries the before/after states.
@@ -1089,7 +1109,7 @@ fn emit_market_lifecycle(
         ),
         MarketLifecycleEvent {
             action: action_symbol,
-            previous_status,
+            previous_status: previous_status.as_ref().map(pool_status_code),
             current_status,
             actor,
             timestamp: env.ledger().timestamp(),
@@ -1155,6 +1175,10 @@ pub enum DataKey {
     PoolSettlementProtocolFee(u32),
     /// #195 — running total credited to aggregate `Treasury` from this pool (fee + dust).
     PoolTreasuryCredited(u32),
+    /// #1706 — contract-wide ceiling on the cumulative protocol fee that may be
+    /// credited to the treasury from a single market. `0` (the default) disables
+    /// the cap. Set by the treasury recipient via `set_protocol_fee_per_market_cap`.
+    ProtocolFeePerMarketCap,
     /// #191 — contract state schema version stored on-chain for compatibility checks.
     ContractVersion,
     /// #1400 — Pending admin address staged by `propose_admin`, consumed by `accept_admin`.
@@ -1368,6 +1392,19 @@ pub enum DataKey {
     /// when. Each entry is appended when [`dispute_pool`](Self::dispute_pool) is
     /// called on a `ResolutionPending` pool.
     PoolChallenges(u32),
+    /// Accepted (round, reporter) for the pool's oracle-driven settlement.
+    OracleReport(u32),
+    /// #1679 — Per-pool per-user exposure cap in raw base-token units. `0` disables the cap.
+    PoolPositionCap(u32),
+    /// #1444 — Configurable maximum age, in seconds, of the last oracle update
+    /// accepted at settlement. `0` disables the check.
+    StaleOracleThresholdSecs,
+    /// #1444 — Ledger timestamp of the last oracle/TWAP refresh for a pool.
+    OracleLastUpdated(u32),
+    /// Monotonic sequence for the admin audit log.
+    AuditSeq,
+    /// A single admin-action audit record.
+    AuditRecord(u64),
 }
 
 // #189 — TTL bump policy for persistent storage entries.
@@ -1403,6 +1440,44 @@ fn protocol_fee_cap_bps(env: &Env) -> u32 {
     persistent
         .get::<_, u32>(&DataKey::ProtocolFeeCap)
         .unwrap_or(PROTOCOL_FEE_MAX_BPS)
+}
+
+/// #1706 — Read the configured per-market cumulative protocol-fee cap. A
+/// value of `0` means the cap is disabled and fees accrue without a market
+/// ceiling.
+fn protocol_fee_per_market_cap(env: &Env) -> i128 {
+    env.storage()
+        .persistent()
+        .get::<_, i128>(&DataKey::ProtocolFeePerMarketCap)
+        .unwrap_or(DEFAULT_PROTOCOL_FEE_PER_MARKET_CAP)
+}
+
+/// #1706 — Clamp a proposed treasury credit so cumulative fees for a market
+/// never exceed the configured per-market cap. Returns the amount that may
+/// actually be credited (`<= requested`). When the cap is disabled (`0`) the
+/// requested amount is returned unchanged.
+fn clamp_market_fee_credit(env: &Env, pool_id: u32, requested: i128) -> i128 {
+    if requested <= 0 {
+        return requested;
+    }
+    let cap = protocol_fee_per_market_cap(env);
+    if cap == 0 {
+        return requested;
+    }
+    let credited: i128 = env
+        .storage()
+        .persistent()
+        .get(&DataKey::PoolTreasuryCredited(pool_id))
+        .unwrap_or(0);
+    if credited >= cap {
+        return 0;
+    }
+    let remaining = cap - credited;
+    if requested > remaining {
+        remaining
+    } else {
+        requested
+    }
 }
 
 /// Maximum bet fee rate in basis points. Matches the protocol fee cap so that
@@ -1498,6 +1573,11 @@ pub const MIN_UPDATE_INTERVAL: u64 = 60;
 /// `set_stale_oracle_threshold` by the treasury recipient.
 const DEFAULT_STALE_ORACLE_THRESHOLD_SECS: u64 = 0;
 
+/// #1706 — Default per-market cumulative protocol-fee cap in stroops. `0`
+/// disables the cap, preserving the pre-feature behaviour where fees accrue
+/// without a market-level ceiling. Set via `set_protocol_fee_per_market_cap`.
+const DEFAULT_PROTOCOL_FEE_PER_MARKET_CAP: i128 = 0;
+
 pub const GRACE_PERIOD_SECS: u64 = 7 * 24 * 60 * 60; // 7 days grace period for refunds
 
 /// Odds are represented in basis points: 10_000 = 100%.
@@ -1570,7 +1650,7 @@ pub enum ContractError {
     WebhookLimitReached = 52,
     InvalidWebhookUrl = 53,
     WebhookNotFound = 54,
-    /// #481 — Bet token is not in the pool's allowed-token list.
+    /// No collateral was supplied, or the token is not approved for this market.
     UnsupportedToken = 55,
     /// #481 — No exchange rate is set for this token; admin must call
     /// `set_token_exchange_rate` before it can be used in a multi-asset pool.
@@ -1669,6 +1749,22 @@ pub enum ContractError {
     TooManyWebhookEventTypes = 100,
     /// #1622 — Webhook filter list repeats an event type.
     DuplicateWebhookEventType = 101,
+    InvalidTradeBatchSize = 102,
+    DuplicateOracleReport = 103,
+    /// #1744 — A pool id about to be handed out by the counter already has a
+    /// pool stored under it. Only reachable if the counter regresses (manual
+    /// storage repair, restore from an older snapshot); creation must refuse to
+    /// overwrite an existing market instead of silently shadowing it.
+    DuplicateMarketId = 104,
+    /// #1753 — Oracle price feed reported decimals that are not supported.
+    UnsupportedOracleDecimals = 105,
+    /// #1444 — Operation was attempted with an oracle price older than the
+    /// configured maximum age.
+    StaleOraclePrice = 106,
+    /// #1705 — Batch settlement request repeated a pool ID.
+    DuplicateSettlementRequest = 107,
+    /// #1680 — Pool close time (`expiry`) has not yet been reached.
+    MarketStillOpen = 108,
 }
 
 /// #176 — Settlement source tag indicating who initiated pool settlement.
@@ -1827,8 +1923,8 @@ pub enum PoolStatus {
 pub struct MarketLifecycleEvent {
     /// Stable action identifier, e.g. created, settled, frozen, or cancelled.
     pub action: Symbol,
-    /// Prior state; None for initial creation.
-    pub previous_status: Option<PoolStatus>,
+    /// Prior state code; None for initial creation.
+    pub previous_status: Option<u32>,
     /// State persisted by the transaction.
     pub current_status: PoolStatus,
     /// Authenticated actor when attributable; None for permissionless/internal changes.
@@ -1929,6 +2025,11 @@ pub struct PoolExtendedMetadata {
 const MAX_RESOLUTION_CRITERIA_LENGTH: u32 = 2_000;
 const MAX_EXTERNAL_LINKS_LENGTH: u32 = 2_500;
 const MAX_COVER_IMAGE_URL_LENGTH: u32 = 500;
+/// #1745 — Maximum number of pipe-separated reference pointers stored in
+/// `PoolExtendedMetadata::external_links`.
+const MAX_EXTERNAL_LINK_POINTERS: u32 = 5;
+/// #1745 — Maximum length in bytes of a single reference pointer entry.
+const MAX_METADATA_POINTER_LENGTH: u32 = 500;
 
 /// #680 — A single entry in a pool's leaderboard.
 #[derive(Clone)]
@@ -2387,6 +2488,16 @@ pub struct SettleResult {
     pub error_code: u32,
 }
 
+/// A position to open in one atomic batch. Multi-asset pools require a bet token.
+#[derive(Clone)]
+#[contracttype]
+pub struct TradeRequest {
+    pub pool_id: u32,
+    pub bet_token: Option<Address>,
+    pub outcome: u32,
+    pub amount: i128,
+}
+
 /// #351 — Settlement request for a single pool in a batch call.
 #[derive(Clone)]
 #[contracttype]
@@ -2757,7 +2868,7 @@ impl PredinexContract {
             POOL_BUMP_THRESHOLD,
             POOL_BUMP_TARGET,
         );
-        emit_admin_set(&env, None, admin);
+        emit_admin_set(&env, None, admin.clone());
         // #191 — persist the contract state schema version on initialization.
         env.storage().persistent().set(
             &DataKey::ContractVersion,
@@ -3249,8 +3360,11 @@ impl PredinexContract {
 
     /// Shared helper for proportional payout: floor(user_stake * net_pool / total_winning).
     fn calc_payout_share(user_stake: i128, net_pool: i128, total_winning: i128) -> Option<i128> {
-        if total_winning == 0 {
+        if total_winning <= 0 || user_stake < 0 || user_stake > total_winning || net_pool < 0 {
             return None;
+        }
+        if user_stake == total_winning {
+            return Some(net_pool);
         }
         user_stake.checked_mul(net_pool)?.checked_div(total_winning)
     }
@@ -3344,6 +3458,52 @@ impl PredinexContract {
             }),
         );
         Ok(())
+    }
+
+    pub fn set_pool_position_cap(
+        env: Env,
+        caller: Address,
+        pool_id: u32,
+        max_position: i128,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::require_treasury_recipient(&env, &caller)?;
+
+        let _pool_exists: Pool = env
+            .storage()
+            .persistent()
+            .get::<_, Pool>(&DataKey::Pool(pool_id))
+            .ok_or(ContractError::PoolNotFound)?;
+
+        if max_position < 0 {
+            return Err(ContractError::InvalidBetAmount);
+        }
+
+        let key = DataKey::PoolPositionCap(pool_id);
+        let old_cap: i128 = env.storage().persistent().get(&key).unwrap_or(0);
+        env.storage().persistent().set(&key, &max_position);
+        env.storage()
+            .persistent()
+            .extend_ttl(&key, POOL_BUMP_THRESHOLD, POOL_BUMP_TARGET);
+
+        audit_log::append(
+            &env,
+            caller,
+            Symbol::new(&env, "set_pool_position_cap"),
+            audit_log::AdminActionDetail::SetPoolPositionCap(audit_log::AuditSetPoolPositionCap {
+                pool_id,
+                old_cap,
+                new_cap: max_position,
+            }),
+        );
+        Ok(())
+    }
+
+    pub fn get_pool_position_cap(env: Env, pool_id: u32) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PoolPositionCap(pool_id))
+            .unwrap_or(0)
     }
 
     /// Configure pool circuit breaker for large pools.
@@ -3484,6 +3644,36 @@ impl PredinexContract {
     /// Returns `false` when the feed is stale.
     pub fn is_oracle_fresh(env: Env, pool_id: u32) -> bool {
         Self::check_oracle_freshness(&env, pool_id).is_ok()
+    }
+
+    /// #1706 — Set the per-market cumulative protocol-fee cap (in stroops).
+    ///
+    /// Once the treasury has accrued `cap_stroops` worth of protocol fees from
+    /// a single market, further accrual on that market is clamped to the
+    /// remaining allowance. A value of `0` disables the cap and preserves the
+    /// pre-feature behaviour where fees accrue without a market ceiling.
+    ///
+    /// Only the treasury recipient may call this.
+    pub fn set_protocol_fee_per_market_cap(
+        env: Env,
+        caller: Address,
+        cap_stroops: i128,
+    ) -> Result<(), ContractError> {
+        caller.require_auth();
+        Self::require_treasury_recipient(&env, &caller)?;
+        if cap_stroops < 0 {
+            return Err(ContractError::FeeOutOfBounds);
+        }
+        env.storage()
+            .persistent()
+            .set(&DataKey::ProtocolFeePerMarketCap, &cap_stroops);
+        Ok(())
+    }
+
+    /// #1706 — Read the configured per-market cumulative protocol-fee cap.
+    /// Returns `0` when the cap is disabled.
+    pub fn get_protocol_fee_per_market_cap(env: Env) -> i128 {
+        protocol_fee_per_market_cap(&env)
     }
 
     /// Configure per-wallet rate limiting.
@@ -3801,6 +3991,31 @@ impl PredinexContract {
             now,
             config.weekly_loss_window_secs,
         )
+    }
+
+    fn check_pool_position_cap(
+        env: &Env,
+        user: &Address,
+        pool_id: u32,
+        amount: i128,
+    ) -> Result<(), ContractError> {
+        let cap: i128 = Self::get_pool_position_cap(env.clone(), pool_id);
+        if cap <= 0 {
+            return Ok(());
+        }
+
+        let current_exposure: i128 = env
+            .storage()
+            .persistent()
+            .get(&DataKey::UserExposurePerPool(user.clone(), pool_id))
+            .unwrap_or(0);
+        let new_exposure = current_exposure
+            .checked_add(amount)
+            .ok_or(ContractError::PoolTotalOverflow)?;
+        if new_exposure > cap {
+            return Err(ContractError::ExposureLimitExceeded);
+        }
+        Ok(())
     }
 
     /// Internal: check all user exposure limits before placing a bet.
@@ -4523,7 +4738,23 @@ impl PredinexContract {
                 .set(&DataKey::Treasury, &next_treasury);
         }
 
-        let pool_id = Self::get_pool_counter(env) + 1;
+        // #1744 — Allocate the next market id with a collision guard. The id
+        // normally comes from a monotonic counter, but a regressed counter
+        // (manual repair, restore from an older snapshot) would hand out an id
+        // whose storage slot already holds a live pool; writing it would
+        // silently replace that market's creator, stakes, and status. Refuse
+        // with a typed error instead of overwriting, and fail closed on
+        // counter exhaustion rather than wrapping to an existing id.
+        let pool_id = Self::get_pool_counter(env)
+            .checked_add(1)
+            .ok_or(ContractError::PoolTotalOverflow)?;
+        if env
+            .storage()
+            .persistent()
+            .has(&DataKey::Pool(pool_id))
+        {
+            return Err(ContractError::DuplicateMarketId);
+        }
         let expiry = created_at
             .checked_add(duration)
             .ok_or(ContractError::ExpiryOverflow)?;
@@ -5141,6 +5372,40 @@ impl PredinexContract {
         scheduled
     }
 
+    /// Apply up to 20 trades in one Soroban invocation. Propagating
+    /// an item error reverts every earlier transfer and position in the batch.
+    pub fn place_bets(
+        env: Env,
+        user: Address,
+        trades: Vec<TradeRequest>,
+    ) -> Result<(), ContractError> {
+        user.require_auth();
+        if trades.is_empty() || trades.len() > MAX_BATCH_OPERATIONS {
+            return Err(ContractError::InvalidTradeBatchSize);
+        }
+        if !Self::is_initialized(&env) {
+            return Err(ContractError::NotInitialized);
+        }
+        for trade in trades.iter() {
+            if let Some(token) = trade.bet_token {
+                Self::place_authorized_asset_bet(
+                    env.clone(), user.clone(), trade.pool_id, trade.outcome, trade.amount, token, None,
+                )?;
+            } else {
+                if env.storage().persistent()
+                    .get::<_, bool>(&DataKey::PoolIsMultiAsset(trade.pool_id))
+                    .unwrap_or(false)
+                {
+                    return Err(ContractError::UnsupportedToken);
+                }
+                Self::place_authorized_bet(
+                    env.clone(), user.clone(), trade.pool_id, trade.outcome, trade.amount, None,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
     /// Place a bet of `amount` tokens on `outcome` in an open pool.
     ///
     /// Transfers `amount` from `user` into the contract, records/updates the
@@ -5187,6 +5452,17 @@ impl PredinexContract {
         }
         user.require_auth();
 
+        Self::place_authorized_bet(env, user, pool_id, outcome, amount, referrer)
+    }
+
+    fn place_authorized_bet(
+        env: Env,
+        user: Address,
+        pool_id: u32,
+        outcome: u32,
+        amount: i128,
+        referrer: Option<Address>,
+    ) -> Result<(), ContractError> {
         Self::require_not_paused(&env)?;
 
         if amount <= 0 {
@@ -5376,6 +5652,8 @@ impl PredinexContract {
         let net_amount = amount
             .checked_sub(fee_amount)
             .ok_or(ContractError::InvalidBetAmount)?;
+
+        Self::check_pool_position_cap(&env, &user, pool_id, net_amount)?;
 
         // #1229 — All state writes happen before external token transfers
         // (checks-effects-interactions). The transfer block is at the bottom
@@ -6313,8 +6591,6 @@ impl PredinexContract {
         pool_id: u32,
         additional_seconds: u64,
     ) -> Result<u64, ContractError> {
-        Self::require_not_paused(&env)?;
-
         let mut pool = env
             .storage()
             .persistent()
@@ -6323,10 +6599,13 @@ impl PredinexContract {
 
         // Authorize the on-chain pool admin (creator) with an explicit
         // signature rather than trusting a caller-supplied invoker address.
+        // This must happen before pause/state gating for admin paths.
         pool.creator.require_auth();
         if creator != pool.creator {
             return Err(ContractError::Unauthorized);
         }
+
+        Self::require_not_paused(&env)?;
 
         // Only open pools can be extended — frozen/disputed/settled/voided/
         // cancelled all reject here.
@@ -6509,8 +6788,11 @@ impl PredinexContract {
             return Err(ContractError::PoolAlreadySettled);
         }
 
+        // #1680 — Reject resolution while the market is still open for trading.
+        // The ledger timestamp must be at or after the pool's close time (expiry)
+        // before an oracle result can be accepted.
         if env.ledger().timestamp() < pool.expiry {
-            return Err(ContractError::PoolNotExpired);
+            return Err(ContractError::MarketStillOpen);
         }
 
         // Block settlement of pools that have not reached the configured minimum
@@ -6702,7 +6984,7 @@ impl PredinexContract {
     /// * `PoolNotFound` – pool does not exist.
     /// * `Unauthorized` – caller is neither creator nor delegated settler.
     /// * `PoolAlreadySettled` – pool is not in `Open` status.
-    /// * `PoolNotExpired` – the pool's expiry timestamp has not been reached.
+    /// * `MarketStillOpen` – the pool's close time (`expiry`) has not been reached.
     /// * `InvalidOutcome` – `winning_outcome` is out of range.
     /// * `PoolTotalOverflow` – overflow while summing pool totals.
     ///
@@ -6720,6 +7002,31 @@ impl PredinexContract {
         }
         caller.require_auth();
         Self::settle_single_pool(&env, &caller, pool_id, winning_outcome)
+    }
+
+    /// Submit an oracle result under the existing settlement authority rules.
+    /// A pool has one settlement. Its accepted round and reporter are recorded
+    /// in the same invocation as settlement, including during a dispute window.
+    pub fn submit_oracle_report(
+        env: Env,
+        reporter: Address,
+        pool_id: u32,
+        round: u64,
+        winning_outcome: u32,
+    ) -> Result<(), ContractError> {
+        reporter.require_auth();
+        let store = env.storage().persistent();
+        let key = DataKey::OracleReport(pool_id);
+        if let Some((accepted_round, accepted_reporter)) = store.get::<_, (u64, Address)>(&key) {
+            if accepted_round == round && accepted_reporter == reporter {
+                return Err(ContractError::DuplicateOracleReport);
+            }
+            return Err(ContractError::PoolAlreadySettled);
+        }
+        Self::settle_single_pool(&env, &reporter, pool_id, winning_outcome)?;
+        store.set(&key, &(round, reporter));
+        store.extend_ttl(&key, POOL_BUMP_THRESHOLD, POOL_BUMP_TARGET);
+        Ok(())
     }
 
     /// #351 — Batch settle multiple expired pools in a single call.
@@ -6743,6 +7050,7 @@ impl PredinexContract {
             panic_with_error!(&env, ContractError::ContractPaused);
         }
         let mut results = Vec::new(&env);
+        let mut seen_pool_ids: Vec<u32> = Vec::new(&env);
         let total = pools.len();
         let truncated = total > MAX_BATCH_OPERATIONS;
         let cap = core::cmp::min(total, MAX_BATCH_OPERATIONS);
@@ -7150,6 +7458,7 @@ impl PredinexContract {
         // can no longer be resolved and every remaining participant is refunded
         // in full rather than one side being paid from totals the contract no
         // longer holds.
+        let previous_status = pool.status.clone();
         if pool.status == PoolStatus::Open {
             pool.status = PoolStatus::Voided;
         }
@@ -7507,6 +7816,7 @@ impl PredinexContract {
         let payout_dust: i128 = if is_final_claim {
             net_pool_balance
                 .checked_sub(new_paid_out)
+                .filter(|remaining| *remaining >= 0)
                 .ok_or(ContractError::PoolTotalOverflow)?
         } else {
             0
@@ -7620,13 +7930,15 @@ impl PredinexContract {
         let treasury_fee_portion = fee
             .checked_sub(lp_fee_share)
             .ok_or(ContractError::TreasuryOverflow)?;
-        let treasury_delta = if is_first_claim {
+        let treasury_delta_requested = if is_first_claim {
             treasury_fee_portion
                 .checked_add(payout_dust)
                 .ok_or(ContractError::TreasuryOverflow)?
         } else {
             payout_dust
         };
+        // #1706 — clamp cumulative market-level accrual to the configured cap.
+        let treasury_delta = clamp_market_fee_credit(env, pool_id, treasury_delta_requested);
         if treasury_delta > 0 {
             let current_treasury: i128 = env
                 .storage()
@@ -7959,6 +8271,9 @@ impl PredinexContract {
                                     error_code: 0,
                                 });
                             }
+                            Err(e @ (ContractError::PoolTotalOverflow | ContractError::TreasuryOverflow)) => {
+                                return Err(e);
+                            }
                             Err(_) => {
                                 // If this individual claim temporarily fails (e.g. pool is frozen or unsettled),
                                 // skip it so subsequent scheduled claims can still execute.
@@ -8069,6 +8384,11 @@ impl PredinexContract {
                         error_code: 0,
                     });
                 }
+                // An arithmetic failure may follow a transfer. Abort the invocation
+                // so this batch cannot commit a partially applied claim.
+                Err(e @ (ContractError::PoolTotalOverflow | ContractError::TreasuryOverflow)) => {
+                    panic_with_error!(&env, e);
+                }
                 Err(e) => {
                     results.push_back(ClaimAllEntry {
                         pool_id,
@@ -8143,8 +8463,12 @@ impl PredinexContract {
                                 .get(&DataKey::TokenExchangeRate(tok))
                         })
                         .unwrap_or(10_000);
-                    let normalized_fee = fee_t * exchange_rate / 10_000;
-                    pending_normalized += normalized_fee;
+                    // #1751 — guard arithmetic overflow in payout/fee normalization.
+                    let normalized_fee = fee_t
+                        .checked_mul(exchange_rate)
+                        .and_then(|v| v.checked_div(10_000))
+                        .unwrap_or(0);
+                    pending_normalized = pending_normalized.saturating_add(normalized_fee);
                 }
             }
             treasury_credited += pending_normalized;
@@ -9117,7 +9441,8 @@ impl PredinexContract {
         if !Self::is_initialized(&env) {
             panic_with_error!(&env, ContractError::NotInitialized);
         }
-        Self::require_not_paused(&env)?;
+        // Read-only helper: no pause gate so read access remains consistent
+        // across query endpoints during an incident pause.
         BudgetPlanner::create_plan(
             &env,
             &lender,
@@ -9139,7 +9464,8 @@ impl PredinexContract {
         if !Self::is_initialized(&env) {
             panic_with_error!(&env, ContractError::NotInitialized);
         }
-        Self::require_not_paused(&env)?;
+        // Read-only helper: no pause gate so read access remains consistent
+        // across query endpoints during an incident pause.
         BudgetPlanner::get_portfolio_metrics(&env, &lender)
     }
 
@@ -9353,7 +9679,8 @@ impl PredinexContract {
     }
 
     /// Get a batch of pools for pagination-friendly listing.
-    /// Returns pools from start_id up to count pools (or fewer if some don't exist).
+    /// Returns pools in deterministic ascending pool-ID order from `start_id`
+    /// up to `count` pools (or fewer if some don't exist).
     pub fn get_pools_batch(env: Env, start_id: u32, count: u32) -> Vec<Option<Pool>> {
         let mut pools = Vec::new(&env);
         let pool_count = Self::get_pool_count(env.clone());
@@ -9379,8 +9706,8 @@ impl PredinexContract {
 
     /// #411 — Return a paginated slice of pools in insertion order.
     ///
-    /// Callable by anyone (no auth required). Pools are returned in ascending
-    /// pool-ID order (which matches insertion order since IDs are sequential).
+    /// Callable by anyone (no auth required). Pools are returned in deterministic
+    /// ascending pool-ID order (which matches insertion order since IDs are sequential).
     /// `start` is the 1-based pool ID to begin from; `limit` is capped at 20
     /// to bound ledger reads. Returns an empty vec when `start > pool_count`.
     pub fn list_pools(env: Env, start: u32, limit: u32) -> Vec<Pool> {
@@ -9533,6 +9860,44 @@ impl PredinexContract {
         }
         if let Some(ref links) = metadata.external_links {
             if links.len() > MAX_EXTERNAL_LINKS_LENGTH {
+                return Err(ContractError::DescriptionTooLong);
+            }
+            // #1745 — Bound every metadata pointer individually, not just the
+            // concatenated blob. The field is documented as at most five
+            // pipe-separated URLs of at most 500 bytes each; without this
+            // per-entry check a caller could store fewer, oversized pointers
+            // (or empty ones) that downstream consumers parsing the field entry
+            // by entry would read past their documented bounds.
+            let raw_len = links.len() as usize;
+            let mut raw = vec![0u8; raw_len];
+            links.copy_into_slice(&mut raw);
+            if raw_len == 0 {
+                return Err(ContractError::DescriptionTooLong);
+            }
+            let mut pointers: u32 = 1;
+            let mut current_len: u32 = 0;
+            for byte in raw.iter() {
+                if *byte == b'|' {
+                    if current_len == 0 {
+                        return Err(ContractError::DescriptionTooLong);
+                    }
+                    pointers = pointers
+                        .checked_add(1)
+                        .ok_or(ContractError::DescriptionTooLong)?;
+                    if pointers > MAX_EXTERNAL_LINK_POINTERS {
+                        return Err(ContractError::DescriptionTooLong);
+                    }
+                    current_len = 0;
+                } else {
+                    current_len = current_len
+                        .checked_add(1)
+                        .ok_or(ContractError::DescriptionTooLong)?;
+                    if current_len > MAX_METADATA_POINTER_LENGTH {
+                        return Err(ContractError::DescriptionTooLong);
+                    }
+                }
+            }
+            if current_len == 0 {
                 return Err(ContractError::DescriptionTooLong);
             }
         }
@@ -10907,7 +11272,7 @@ impl PredinexContract {
         creator.require_auth();
 
         if allowed_tokens.is_empty() {
-            return Err(ContractError::NotInitialized);
+            return Err(ContractError::UnsupportedToken);
         }
         if allowed_tokens.len() > MAX_ALLOWED_TOKENS {
             return Err(ContractError::TooManyAllowedTokens);
@@ -10922,12 +11287,8 @@ impl PredinexContract {
                     return Err(ContractError::DuplicateToken);
                 }
             }
-            if !env
-                .storage()
-                .persistent()
-                .has(&DataKey::TokenExchangeRate(tok.clone()))
-            {
-                return Err(ContractError::ExchangeRateNotSet);
+            if Self::get_token_exchange_rate(env.clone(), tok.clone()).unwrap_or(0) <= 0 {
+                return Err(ContractError::UnsupportedToken);
             }
             seen.push_back(tok);
         }
@@ -11047,6 +11408,18 @@ impl PredinexContract {
         referrer: Option<Address>,
     ) -> Result<(), ContractError> {
         user.require_auth();
+        Self::place_authorized_asset_bet(env, user, pool_id, outcome, amount, bet_token, referrer)
+    }
+
+    fn place_authorized_asset_bet(
+        env: Env,
+        user: Address,
+        pool_id: u32,
+        outcome: u32,
+        amount: i128,
+        bet_token: Address,
+        referrer: Option<Address>,
+    ) -> Result<(), ContractError> {
         Self::require_not_paused(&env)?;
 
         if amount <= 0 {
@@ -11170,6 +11543,8 @@ impl PredinexContract {
 
         // #705 — Enforce per-user betting limits and exposure caps.
         Self::check_user_exposure_limits(&env, &user, pool_id, normalized)?;
+
+        Self::check_pool_position_cap(&env, &user, pool_id, normalized)?;
 
         // Load and validate pool.
         let mut pool = env
@@ -11655,7 +12030,8 @@ impl PredinexContract {
                     .persistent()
                     .get(&DataKey::PoolTokenDeposit(pool_id, tok.clone()))
                     .unwrap_or(0);
-                let fee_t = Self::calc_protocol_fee(deposit, fee_bps).unwrap_or(0);
+                let fee_t = Self::calc_protocol_fee(deposit, fee_bps)
+                    .ok_or(ContractError::PoolTotalOverflow)?;
                 if fee_t > 0 {
                     let rate: i128 = env
                         .storage()
@@ -11689,12 +12065,11 @@ impl PredinexContract {
                 .persistent()
                 .get(&DataKey::PoolTokenFeePending(pool_id, tok.clone()))
                 .unwrap_or(0);
-            let net_t = deposit.checked_sub(fee_t).unwrap_or(0);
-            if net_t <= 0 {
-                continue;
-            }
-            let payout_t =
-                Self::calc_payout_share(user_norm_winning, net_t, total_norm_winning).unwrap_or(0);
+            let net_t = deposit.checked_sub(fee_t)
+                .filter(|net| *net >= 0 && fee_t >= 0)
+                .ok_or(ContractError::PoolTotalOverflow)?;
+            let payout_t = Self::calc_payout_share(user_norm_winning, net_t, total_norm_winning)
+                .ok_or(ContractError::PoolTotalOverflow)?;
             if payout_t > 0 {
                 let actual_balance =
                     token::Client::new(&env, &tok).balance(&env.current_contract_address());
@@ -11780,26 +12155,25 @@ impl PredinexContract {
                     .persistent()
                     .get(&DataKey::PoolTokenPaidOut(pool_id, tok.clone()))
                     .unwrap_or(0);
-                let dust = match net_t.checked_sub(paid_t) {
-                    Some(remainder) if remainder > 0 => remainder,
-                    // Over-paid, or nothing left: there is no dust to collect.
-                    _ => 0,
-                };
+                let dust = net_t.checked_sub(paid_t)
+                    .filter(|remaining| *remaining >= 0 && paid_t >= 0)
+                    .ok_or(ContractError::PoolTotalOverflow)?;
                 // Only sweep what this pool's token balance can cover.
                 let on_hand =
                     token::Client::new(&env, &tok).balance(&env.current_contract_address());
                 let sweepable = dust.min(on_hand);
-                if sweepable > 0 {
+                let creditable = clamp_market_fee_credit(&env, pool_id, sweepable);
+                if creditable > 0 {
                     token::Client::new(&env, &tok).transfer(
                         &env.current_contract_address(),
                         &treasury_recipient,
-                        &sweepable,
+                        &creditable,
                     );
                     let credit_key = DataKey::PoolTreasuryCredited(pool_id);
                     let prev_credit: i128 =
                         env.storage().persistent().get(&credit_key).unwrap_or(0);
                     let next_credit = prev_credit
-                        .checked_add(sweepable)
+                        .checked_add(creditable)
                         .ok_or(ContractError::TreasuryOverflow)?;
                     env.storage().persistent().set(&credit_key, &next_credit);
                     env.storage().persistent().extend_ttl(
@@ -11811,7 +12185,7 @@ impl PredinexContract {
                     // after transferring its final-claim dust.
                     let paid_key = DataKey::PoolTokenPaidOut(pool_id, tok.clone());
                     let paid_after = paid_t
-                        .checked_add(sweepable)
+                        .checked_add(creditable)
                         .ok_or(ContractError::PoolTotalOverflow)?;
                     env.storage().persistent().set(&paid_key, &paid_after);
                     env.storage().persistent().extend_ttl(
@@ -11821,7 +12195,7 @@ impl PredinexContract {
                     );
                     let deposit_key = DataKey::PoolTokenDeposit(pool_id, tok.clone());
                     let deposit_after = deposit
-                        .checked_sub(sweepable)
+                        .checked_sub(creditable)
                         .ok_or(ContractError::PoolTotalOverflow)?;
                     env.storage().persistent().set(&deposit_key, &deposit_after);
                     env.storage().persistent().extend_ttl(
@@ -12384,6 +12758,13 @@ impl PredinexContract {
             return Err(ContractError::InvalidOutcome);
         }
 
+        // #1741 — A mirror settlement finalizes a market resolution, so it must
+        // pass the same oracle freshness gate as every other resolution path.
+        // The source pool may have settled long before the bridge delivers the
+        // proof; without this check a stale feed could still finalize the
+        // cross-chain resolution.
+        Self::check_oracle_freshness(&env, source_pool_id)?;
+
         // #1250 — The mirror may only be settled to the outcome the source pool
         // actually settled to. Rejects a source that has not settled (or has
         // since been disputed) and any outcome that disagrees with it.
@@ -12509,15 +12890,16 @@ impl PredinexContract {
         let current_base = position
             .shares
             .checked_mul(fee_per_share)
-            .ok_or(ContractError::PoolTotalOverflow)?
-            / LP_PRECISION
-            - position.reward_debt;
+            .map(|scaled| scaled / LP_PRECISION)
+            .and_then(|accrued| accrued.checked_sub(position.reward_debt))
+            .ok_or(ContractError::PoolTotalOverflow)?;
         if current_base <= 0 && position.unpaid_reward_debt <= 0 {
             return Ok((0, 0, 0));
         }
 
         let unpaid = position.unpaid_reward_debt;
-        let base_pending = current_base + unpaid;
+        let base_pending = current_base.checked_add(unpaid)
+            .ok_or(ContractError::PoolTotalOverflow)?;
 
         let mut pending = base_pending;
         let now = env.ledger().timestamp();
@@ -12554,13 +12936,15 @@ impl PredinexContract {
                         / 10_000;
                     // #1245 — scale boost linearly by elapsed time over lock duration
                     // so stakers cannot immediately claim full boosted rewards.
-                    let elapsed_bps = (elapsed * 10_000 / lock_duration).min(10_000);
-                    let effective_bps = (boost_bps as i128 * elapsed_bps as i128 / 10_000) as i128;
+                    let elapsed_bps = (i128::from(elapsed) * 10_000 / i128::from(lock_duration)).min(10_000);
+                    let effective_bps = i128::from(boost_bps) * elapsed_bps / 10_000;
                     let boosted = boost_portion
                         .checked_mul(effective_bps)
                         .ok_or(ContractError::PoolTotalOverflow)?
                         / 10_000;
-                    pending = base_pending - boost_portion + boosted;
+                    pending = base_pending.checked_sub(boost_portion)
+                        .and_then(|remaining| remaining.checked_add(boosted))
+                        .ok_or(ContractError::PoolTotalOverflow)?;
                 }
             }
         }

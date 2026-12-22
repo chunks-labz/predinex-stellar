@@ -39,7 +39,6 @@
   transition-duration: 150ms;
 }
 
-/* Consistent keyboard focus across native and custom controls. */
 button:focus-visible,
 a:focus-visible,
 input:focus-visible,
@@ -48,6 +47,9 @@ textarea:focus-visible,
 [role="button"]:focus-visible,
 [role="checkbox"]:focus-visible,
 [role="tab"]:focus-visible,
+[role="option"]:focus-visible,
+[role="menuitem"]:focus-visible,
+[role="switch"]:focus-visible,
 [role="dialog"]:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 3px;

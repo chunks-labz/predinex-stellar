@@ -21,11 +21,13 @@ export function useFilterPresets() {
   const savePreset = useCallback(
     (name: string, filters: MarketFilters) => {
       const trimmed = name.trim();
-      if (!trimmed || presets.length >= MAX_PRESETS) return;
+      if (!trimmed) return;
       const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-      setPresets((prev) => [...prev, { id, name: trimmed, filters }]);
+      setPresets((prev) =>
+        prev.length >= MAX_PRESETS ? prev : [...prev, { id, name: trimmed, filters }],
+      );
     },
-    [presets.length, setPresets],
+    [setPresets],
   );
 
   const deletePreset = useCallback(

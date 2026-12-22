@@ -33,7 +33,7 @@ export function AdvancedMarketFilters({
     sortBy: 'volume',
   });
 
-  const statusOptions = ['active', 'settled', 'expired', 'disputed'];
+  const statusOptions = ['active', 'settled', 'expired', 'disputed', 'deprecated'];
   const sortOptions = [
     { value: 'volume', label: 'Highest Volume' },
     { value: 'recent', label: 'Most Recent' },

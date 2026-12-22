@@ -23,6 +23,8 @@ Each event uses `event_version()` which returns `Symbol("v1")` as the canonical 
 - **Breaking changes:** Bump the version marker (e.g., `v2`), update documentation, migrate integrations
 - **Never emit two version markers** for the same event in the same release
 
+See also: [`docs/EVENT_SCHEMA_VERSIONING.md`](../../docs/EVENT_SCHEMA_VERSIONING.md) for the versioning policy and consumer guidance.
+
 ---
 
 ## Events by Category

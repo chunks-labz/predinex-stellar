@@ -656,7 +656,7 @@ function normalizePool(raw: RawSorobanPool | null, poolId: number): Pool | null 
         status = 'active';
       } else if (raw.status === 'Voided' || raw.status === 'Cancelled') {
         settled = true;
-        status = 'settled';
+        status = 'deprecated';
       } else if (raw.status === 'Frozen' || raw.status === 'frozen') {
         settled = false;
         status = 'frozen';
@@ -679,9 +679,8 @@ function normalizePool(raw: RawSorobanPool | null, poolId: number): Pool | null 
         settled = true;
         status = 'disputed';
       } else if (tag === 'Voided' || tag === 'Cancelled') {
-        // These are terminal states - treat as settled for UI purposes
         settled = true;
-        status = 'settled';
+        status = 'deprecated';
       }
     }
   }

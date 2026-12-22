@@ -1,7 +1,5 @@
 # CONTRACT_API.md — Predinex Contract Public Entrypoints
 
-#cool
-
 > **Contract:** `predinex` · **Version:** 0.1.0  
 > **SDK:** Soroban SDK 22 · **Network:** Stellar Testnet / Mainnet  
 > **Source:** `contracts/predinex/src/lib.rs`
@@ -331,7 +329,7 @@ pub fn settle_pool(
 |---|---|---|
 | `winning_outcome` | `u32` | 0-indexed index of the winning outcome |
 
-**Errors:** `PoolNotFound`, `PoolNotExpired`, `InvalidOutcome`, `Unauthorized`.  
+**Errors:** `PoolNotFound`, `PoolNotExpired`, `InvalidOutcome`, `Unauthorized`, `StaleOraclePrice` (#1444/#1741 — rejected when the pool's oracle feed is older than the configured staleness threshold).  
 **Events:** `settle_pool(pool_id, winning_outcome, settler)`.
 
 ---
@@ -342,11 +340,17 @@ pub fn settle_pool(
 pub fn settle_pools(
     env: Env,
     caller: Address,
-    settlements: Vec<(u32, u32)>,
-) -> Result<Vec<Result<(), ContractError>>, ContractError>
+    pools: Vec<PoolSettleRequest>,
+) -> SettleBatchResult
 ```
 
-Batch settlement. Each tuple is `(pool_id, winning_outcome)`.
+Batch settlement. Each `PoolSettleRequest { pool_id, winning_outcome }` is settled independently — one failing entry does not block the rest. Entries repeating a `pool_id` already seen in the same batch are rejected with `DuplicateSettlementRequest`. Duplicate outcomes within the batch are reported per-entry, not as a whole-batch failure.
+
+**Batch size cap (#1742):** at most `MAX_BATCH_OPERATIONS` (20) pools are processed per call. Requests beyond the cap are not executed. The returned `SettleBatchResult.truncated` flag is `true` exactly when the input exceeded the cap, so callers can detect an oversized batch and re-submit the remainder.
+
+**Auth:** `caller` must be authorized to settle each requested pool (creator, assigned settler, or admin).  
+**Errors (per entry):** same as `settle_pool`, plus `DuplicateSettlementRequest`.  
+**Returns:** `SettleBatchResult { results: Vec<SettleResult>, truncated: bool }` with one `SettleResult { pool_id, success, error_code }` per processed entry.
 
 ---
 
@@ -614,6 +618,21 @@ pub fn set_pool_bet_limits(
 ```
 
 **Auth:** pool creator or treasury recipient. `max_bet = 0` means no maximum.
+
+---
+
+### `set_pool_position_cap`
+
+```rust
+pub fn set_pool_position_cap(
+    env: Env,
+    caller: Address,
+    pool_id: u32,
+    max_position: i128,
+) -> Result<(), ContractError>
+```
+
+**Auth:** treasury recipient. Sets the maximum outstanding exposure one account may hold in a pool, in raw base-token units. `0` disables the cap; negative values are rejected with `InvalidBetAmount`.
 
 ---
 
@@ -1250,6 +1269,17 @@ pub fn get_pool_bet_limits(env: Env, pool_id: u32) -> Option<PoolBetLimits>
 
 **Auth:** TBD  
 **Description:** TBD
+
+---
+
+### `get_pool_position_cap`
+
+```rust
+pub fn get_pool_position_cap(env: Env, pool_id: u32) -> i128
+```
+
+**Auth:** none
+**Description:** Returns the per-market position cap in raw base-token units, or `0` when no cap is configured.
 
 ---
 
@@ -1978,3 +2008,123 @@ pub fn distribute_lp_rewards(env: Env, caller: Address, pool_id: u32, amount: i1
 **Description:** TBD
 
 ---
+---
+
+## Additional Entrypoints
+
+### `place_bets`
+
+```rust
+pub fn place_bets(env: Env, user: Address, trades: Vec<TradeRequest>) -> Result<(), ContractError>
+```
+
+**Auth:** `user`. Applies up to `MAX_BATCH_OPERATIONS` (20) trades in one invocation; an empty or oversized batch returns `InvalidTradeBatchSize`. Any failing entry reverts the whole batch.
+
+---
+
+### `submit_oracle_report`
+
+```rust
+pub fn submit_oracle_report(env: Env, reporter: Address, pool_id: u32, round: u64, winning_outcome: u32) -> Result<(), ContractError>
+```
+
+**Auth:** `reporter`, under the existing settlement authority rules. Records the accepted `(round, reporter)` in the same invocation as settlement. Duplicate (round, reporter) pairs return `DuplicateOracleReport`; a second report for the same pool returns `PoolAlreadySettled`.
+
+---
+
+### `finalize_resolution`
+
+```rust
+pub fn finalize_resolution(env: Env, pool_id: u32) -> Result<(), ContractError>
+```
+
+**Auth:** none — callable by anyone. Finalizes a `ResolutionPending` pool to `Settled` once the dispute window has elapsed. Errors: `PoolNotFound`, `ResolutionNotPending`, `ResolutionNotFinal`.
+
+---
+
+### `set_stale_oracle_threshold` / `get_stale_oracle_threshold` / `is_oracle_fresh`
+
+```rust
+pub fn set_stale_oracle_threshold(env: Env, caller: Address, threshold_secs: u64) -> Result<(), ContractError>
+pub fn get_stale_oracle_threshold(env: Env) -> u64
+pub fn is_oracle_fresh(env: Env, pool_id: u32) -> bool
+```
+
+**Auth:** setter requires the treasury recipient. Configures the oracle staleness window (#1444). `0` disables the check (default). `is_oracle_fresh` reports whether the pool's last `update_twap` is within the window. Stale feeds block bets, TWAP reads, settlement (#1741), and mirror settlement.
+
+---
+
+### `set_protocol_fee_per_market_cap` / `get_protocol_fee_per_market_cap`
+
+```rust
+pub fn set_protocol_fee_per_market_cap(env: Env, caller: Address, cap_stroops: i128) -> Result<(), ContractError>
+pub fn get_protocol_fee_per_market_cap(env: Env) -> i128
+```
+
+**Auth:** setter requires the treasury recipient. Caps cumulative per-market protocol fees (#1706); `0` disables the cap.
+
+---
+
+### `propose_admin` / `accept_admin` / `get_pending_admin`
+
+```rust
+pub fn propose_admin(env: Env, caller: Address, new_admin: Address) -> Result<(), ContractError>
+pub fn accept_admin(env: Env, caller: Address) -> Result<(), ContractError>
+pub fn get_pending_admin(env: Env) -> Option<Address>
+```
+
+Two-step admin transfer (#1400): the treasury recipient proposes, the staged address accepts. `get_pending_admin` returns the staged address, if any.
+
+---
+
+### `pause_market` / `unpause_market`
+
+```rust
+pub fn pause_market(env: Env, caller: Address, market_id: u32) -> Result<(), ContractError>
+pub fn unpause_market(env: Env, caller: Address, market_id: u32) -> Result<(), ContractError>
+```
+
+Aliases for `freeze_pool` / `unfreeze_pool` (#1449), callable only by the freeze admin. Emit `MarketPaused` / `MarketUnpaused`.
+
+---
+
+### `get_disputed_outcome` / `get_pool_challenges` / `get_resolution_deadline`
+
+```rust
+pub fn get_disputed_outcome(env: Env, pool_id: u32) -> Option<u32>
+pub fn get_pool_challenges(env: Env, pool_id: u32) -> Vec<Challenge>
+pub fn get_resolution_deadline(env: Env, pool_id: u32) -> Option<u64>
+```
+
+Read-only dispute-window queries (#1407 / #1416): the disputed outcome index, recorded challenges, and the timestamp after which finalization is allowed.
+
+---
+
+### `budget_plan` / `lender_portfolio_metrics`
+
+```rust
+pub fn budget_plan(env: Env, lender: Address, total_budget: i128, strategy: AllocationStrategy, risk_tolerance: RiskTolerance, reserve_pct: u32) -> Result<BudgetPlan, ContractError>
+pub fn lender_portfolio_metrics(env: Env, lender: Address) -> Result<PortfolioMetrics, ContractError>
+```
+
+Read-only budget-planner entrypoints (#1234). Blocked while the contract is paused.
+
+---
+
+### `get_user_portfolio`
+
+```rust
+pub fn get_user_portfolio(env: Env, user: Address, start_id: u32, count: u32) -> Vec<UserPoolSnapshot>
+```
+
+Read-only batched position snapshot; `count` is capped at 50 pools per call.
+
+---
+
+### `cancel_pool_mirror`
+
+```rust
+pub fn cancel_pool_mirror(env: Env, caller: Address, source_pool_id: u32) -> Result<(), ContractError>
+```
+
+**Auth:** treasury recipient. Cancels an unsettled pool mirror (#1097); unified ids are never reused. Emits `mirror_cancelled`.

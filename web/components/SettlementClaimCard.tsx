@@ -178,24 +178,36 @@ export default function SettlementClaimCard({
                 </div>
             )}
 
-            {/* Claim button — disabled when no winnings or already claimed */}
-            <ClaimWinningsButton
-                poolId={poolId}
-                isSettled={pool.settled}
-                userHasWinnings={userHasWinnings}
-                userAddress={stxAddress}
-                onClaimSuccess={onClaimSuccess}
-            />
+            {/* Claim button — disabled when disputed, no winnings, or already claimed */}
+            {pool.status === 'disputed' ? (
+                <div
+                    className="p-3 rounded-lg border border-orange-500/20 bg-orange-500/10"
+                    role="status"
+                    aria-label="Claim unavailable while disputed"
+                >
+                    <p className="text-sm text-orange-300 text-center">
+                        Claim is unavailable while this market is under dispute.
+                    </p>
+                </div>
+            ) : (
+                <ClaimWinningsButton
+                    poolId={poolId}
+                    isSettled={pool.settled}
+                    userHasWinnings={userHasWinnings}
+                    userAddress={stxAddress}
+                    onClaimSuccess={onClaimSuccess}
+                />
+            )}
 
             {/* Disabled state explanation */}
-            {pool.settled && !userHasWinnings && !hasClaimedWinnings && (
+            {pool.status !== 'disputed' && pool.settled && !userHasWinnings && !hasClaimedWinnings && (
                 <p className="mt-2 text-xs text-muted-foreground text-center">
                     {hasUserPosition
                         ? "You bet on the losing outcome — nothing to claim."
                         : "You did not participate in this market — nothing to claim."}
                 </p>
             )}
-            {pool.settled && hasClaimedWinnings && (
+            {pool.status !== 'disputed' && pool.settled && hasClaimedWinnings && (
                 <p className="mt-2 text-xs text-muted-foreground text-center">
                     Claim action is disabled — winnings have already been claimed.
                 </p>

@@ -47,6 +47,11 @@ describe('calculateMarketStatus', () => {
     expect(calculateMarketStatus(pool({ frozen: true, expiry: NOW - 1 }), NOW)).toBe('frozen');
   });
 
+  it('reports deprecated markets separately from settled ones', () => {
+    expect(calculateMarketStatus(pool({ deprecated: true, settled: true }), NOW)).toBe('deprecated');
+    expect(calculateMarketStatus(pool({ deprecated: true, expiry: NOW - 1 }), NOW)).toBe('deprecated');
+  });
+
   it('is not fooled by mixing a chain tip in with a timestamp', () => {
     // A chain tip is ~1e7 while expiry values are ~1.78e9. Feeding a height in
     // as "now" leaves every market reading as active for ~54 years, which is the
@@ -98,6 +103,16 @@ describe('processMarketData', () => {
     const processed = processMarketData(pool({ expiry: NOW - 1 }), NOW);
     expect(processed.status).toBe('expired');
     expect(processed.timeRemaining).toBeNull();
+  });
+
+  it('carries the deprecated flag through to the processed market', () => {
+    const processed = processMarketData(
+      pool({ deprecated: true, settled: true, expiry: NOW + 1800 }),
+      NOW,
+    );
+    expect(processed.status).toBe('deprecated');
+    expect(processed.deprecated).toBe(true);
+    expect(processed.timeRemaining).toBe(1800);
   });
 });
 

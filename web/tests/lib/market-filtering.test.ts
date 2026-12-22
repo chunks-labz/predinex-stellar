@@ -26,6 +26,7 @@ function market(overrides: Partial<ProcessedMarket>): ProcessedMarket {
     participantCount: 2,
     assetType: 'XLM',
     disputed: false,
+    winningOutcome: null,
     ...overrides,
   };
 }
@@ -65,6 +66,50 @@ describe('market filtering', () => {
     expect(result).toEqual([]);
   });
 
+  it('filters markets by resolution stage', () => {
+    const markets = [
+      market({ poolId: 1, status: 'active' }),
+      market({ poolId: 2, status: 'expired' }),
+      market({ poolId: 3, status: 'disputed' }),
+      market({ poolId: 4, status: 'settled' }),
+      market({ poolId: 5, status: 'frozen' }),
+    ];
+
+    expect(filterAndSortMarkets(markets, { ...baseFilters, resolution: 'open' }).map((m) => m.poolId)).toEqual([1]);
+    // Same createdAt defaults tie-break by poolId descending under the newest sort.
+    expect(filterAndSortMarkets(markets, { ...baseFilters, resolution: 'resolving' }).map((m) => m.poolId)).toEqual([
+      3, 2,
+    ]);
+    expect(filterAndSortMarkets(markets, { ...baseFilters, resolution: 'resolved' }).map((m) => m.poolId)).toEqual([4]);
+    expect(filterAndSortMarkets(markets, { ...baseFilters, resolution: 'all' })).toHaveLength(5);
+  });
+
+  it('can filter deprecated markets without folding them into settled ones', () => {
+    const markets = [
+      market({ poolId: 1, status: 'active' }),
+      market({ poolId: 2, status: 'settled', totalVolume: 20_000_000 }),
+      market({ poolId: 3, status: 'deprecated', deprecated: true, totalVolume: 30_000_000 }),
+    ];
+
+    expect(filterAndSortMarkets(markets, { ...baseFilters, status: 'deprecated' }).map((m) => m.poolId)).toEqual([
+      3,
+    ]);
+    expect(filterAndSortMarkets(markets, { ...baseFilters, status: 'settled' }).map((m) => m.poolId)).toEqual([2]);
+    expect(filterAndSortMarkets(markets, { ...baseFilters, resolution: 'resolved' }).map((m) => m.poolId)).toEqual([2]);
+    expect(filterAndSortMarkets(markets, baseFilters)).toHaveLength(3);
+
+    const params = marketFiltersToParams({ ...baseFilters, status: 'deprecated' });
+    expect(params.get('status')).toBe('deprecated');
+    expect(parseMarketFiltersFromParams(params).status).toBe('deprecated');
+  });
+
+  it('round-trips the resolution filter through URL params', () => {
+    const params = marketFiltersToParams({ ...baseFilters, resolution: 'resolved' });
+    expect(params.toString()).toBe('resolution=resolved');
+    expect(parseMarketFiltersFromParams(params).resolution).toBe('resolved');
+    expect(hasActiveMarketFilters({ ...baseFilters, resolution: 'resolving' })).toBe(true);
+  });
+
   it('sorts by newest, ending soon, highest volume, and most participants', () => {
     const markets = [
       market({ poolId: 1, createdAt: 10, timeRemaining: 3000, totalVolume: 20_000_000, participantCount: 2 }),
@@ -99,6 +144,7 @@ describe('market filtering', () => {
     expect(parsed).toEqual({
       search: 'btc',
       status: 'open',
+      resolution: 'all',
       asset: 'XLM',
       minVolume: '10',
       maxVolume: '100',

@@ -8,6 +8,8 @@ services:
     image: predinex-settlement-bot:latest
     container_name: predinex-settlement-bot
     restart: unless-stopped
+    expose:
+      - "3000"
 
     environment:
       # ── Required ─────────────────────────────────────────────────────────

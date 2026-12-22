@@ -157,4 +157,29 @@ describe('useUserActivity polling visibility policy', () => {
 
     expect(result.current.activities[0]?.txId).toBe('new');
   });
+
+  it('clears loading and error state when the wallet disconnects mid-request', async () => {
+    const pending = deferred<unknown[]>();
+    mockGetUserActivitySoroban.mockReturnValueOnce(pending.promise);
+
+    const { result, rerender } = renderHook(
+      ({ address }: { address?: string }) => useUserActivity(address, 5),
+      { initialProps: { address: 'ST123' as string | undefined } }
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(result.current.isLoading).toBe(true);
+
+    rerender({ address: undefined });
+    await act(async () => {
+      pending.resolve([{ txId: 'stale' }]);
+      await Promise.resolve();
+    });
+
+    expect(result.current.isLoading).toBe(false);
+    expect(result.current.error).toBeNull();
+    expect(result.current.activities).toEqual([]);
+  });
 });

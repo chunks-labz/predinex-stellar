@@ -1,10 +1,10 @@
 /**
- * Idempotency-Key support for order submission (Issue #1466).
+ * Idempotency-Key enforcement for market creation (Issues #1466, #1762).
  *
- * POST /api/markets accepts an optional `Idempotency-Key` header. Retried
- * submissions with the same key and payload create exactly one order and
- * replay the first response; conflicting payloads under the same key are
- * rejected with 409; requests without a key behave as before.
+ * POST /api/markets requires an `Idempotency-Key` header by default (`400`
+ * `IDEMPOTENCY_KEY_REQUIRED` when missing or blank). Retried submissions with
+ * the same key and payload create exactly one market and replay the first
+ * response; conflicting payloads under the same key are rejected with 409.
  */
 
 import express from 'express';
@@ -217,14 +217,48 @@ describe('POST /api/markets with Idempotency-Key (Issue #1466)', () => {
     expect(creator).toHaveBeenCalledTimes(2);
   });
 
-  it('leaves requests without a header unaffected', async () => {
+  it('rejects requests missing or sending a blank Idempotency-Key with 400 IDEMPOTENCY_KEY_REQUIRED', async () => {
     const payload = validPayload();
-    const a = await request(app).post('/api/markets').send(payload);
-    const b = await request(app).post('/api/markets').send(payload);
+    const missing = await request(app).post('/api/markets').send(payload);
+    expect(missing.status).toBe(400);
+    expect(missing.body.error.code).toBe('IDEMPOTENCY_KEY_REQUIRED');
+
+    const blank = await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', '   ')
+      .send(payload);
+    expect(blank.status).toBe(400);
+    expect(blank.body.error.code).toBe('IDEMPOTENCY_KEY_REQUIRED');
+    expect(creator).not.toHaveBeenCalled();
+  });
+
+  it('rejects control characters in Idempotency-Key with 400 IDEMPOTENCY_KEY_INVALID', async () => {
+    const res = await request(app)
+      .post('/api/markets')
+      .set('Idempotency-Key', 'bad\u0000key')
+      .send(validPayload());
+    expect(res.status).toBe(400);
+    expect(res.body.error.code).toBe('IDEMPOTENCY_KEY_INVALID');
+    expect(creator).not.toHaveBeenCalled();
+  });
+
+  it('allows opting out of mandatory Idempotency-Key when explicitly configured', async () => {
+    const optionalApp = express();
+    optionalApp.use(express.json());
+    optionalApp.use(
+      '/api/markets',
+      createMarketsRouter(new InMemoryMarketSource(), creator, {
+        idempotencyStore: store,
+        requireIdempotencyKey: false,
+      })
+    );
+
+    const payload = validPayload();
+    const a = await request(optionalApp).post('/api/markets').send(payload);
+    const b = await request(optionalApp).post('/api/markets').send(payload);
 
     expect(a.status).toBe(201);
     expect(b.status).toBe(201);
-    expect(a.headers['idempotency-replayed']).toBeUndefined();
     expect(creator).toHaveBeenCalledTimes(2);
   });
 
