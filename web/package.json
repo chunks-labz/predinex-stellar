@@ -25,16 +25,16 @@
     "@stacks/network": "^7.8.0",
     "@stacks/transactions": "^7.8.0",
     "@stellar/stellar-sdk": "16.2.0",
-    "@tanstack/react-query": "^5.108.9",
+    "@tanstack/react-query": "^5.108.10",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.94.0",
+    "lucide-react": "^1.96.0",
     "next": "16.5.3",
     "qrcode": "^1.5.4",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "recharts": "^2.15.3",
     "tailwind-merge": "^3.7.3",
-    "viem": "^2.58.14"
+    "viem": "^2.58.15"
   },
   "devDependencies": {
     "@axe-core/react": "^4.14.1",
@@ -49,7 +49,7 @@
     "@types/qrcode": "^1.5.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
-    "@vitejs/plugin-react": "^6.3.1",
+    "@vitejs/plugin-react": "^6.4.0",
     "@vitest/ui": "^4.1.11",
     "axe-core": "^4.13.0",
     "eslint": "^10",
@@ -60,7 +60,7 @@
     "tailwindcss": "^4",
     "typedoc": "^0.28.19",
     "typescript": "^6",
-    "typescript-eslint": "^8.76.0",
+    "typescript-eslint": "^8.77.0",
     "vitest": "^4.1.9"
   }
 }
